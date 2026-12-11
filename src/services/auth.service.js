@@ -141,10 +141,64 @@ async function logout(rawToken) {
   await Session.deleteMany({ tokenHash: hashRefreshToken(rawToken) })
 }
 
+/**
+ * Updates the signed-in user's profile. Only the supplied fields change.
+ *
+ * @param {string} userId
+ * @param {{ name?: string, avatarUrl?: string | null }} input
+ */
+async function updateProfile(userId, input) {
+  const updates = {}
+
+  if (input.name !== undefined) updates.name = input.name
+  if (input.avatarUrl !== undefined) updates.avatarUrl = input.avatarUrl
+
+  const user = await User.findByIdAndUpdate(
+    userId,
+    { $set: updates },
+    { returnDocument: 'after', runValidators: true },
+  )
+
+  if (!user) {
+    throw ApiError.notFound('User not found.', 'USER_NOT_FOUND')
+  }
+
+  return toPublicUser(user)
+}
+
+/**
+ * Changes the password after verifying the current one, then revokes every
+ * other session so stolen refresh tokens stop working. The session that made
+ * the change stays valid.
+ *
+ * @param {string} userId
+ * @param {{ currentPassword: string, newPassword: string }} input
+ * @param {string} currentSessionId
+ */
+async function changePassword(userId, input, currentSessionId) {
+  const user = await User.findById(userId).select('+passwordHash')
+
+  if (!user) {
+    throw ApiError.notFound('User not found.', 'USER_NOT_FOUND')
+  }
+
+  const valid = await verifyPassword(user.passwordHash, input.currentPassword)
+  if (!valid) {
+    throw new ApiError(401, 'Current password is incorrect.', 'INVALID_PASSWORD')
+  }
+
+  user.passwordHash = await hashPassword(input.newPassword)
+  await user.save()
+
+  await Session.deleteMany({ userId, _id: { $ne: currentSessionId } })
+}
+
 module.exports = {
   register,
   login,
   refresh,
   findValidSession,
   logout,
+  updateProfile,
+  changePassword,
 }

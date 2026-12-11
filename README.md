@@ -10,9 +10,12 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 
 ## Status
 
+📖 **API reference:** [`docs/API.md`](docs/API.md) ·
+[`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.1)
+
 | Layer | State |
 | --- | --- |
-| **Auth** — register / login / logout / refresh / me, JWT cookies, Argon2id | ✅ implemented |
+| **Auth** — register / login / logout / refresh / me / profile / password, JWT cookies, Argon2id | ✅ implemented |
 | Documents, members, versions, export | ⏳ next |
 | WebSocket / Yjs sync + persistence | ⏳ later |
 
@@ -20,6 +23,9 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`,
   `POST /api/auth/refresh`, `GET /api/auth/me`.
+- Profile: `PATCH /api/auth/me` (name + avatar URL) and
+  `PATCH /api/auth/password` (verifies the current password, then revokes every
+  other session while keeping the current one signed in).
 - Passwords hashed with **Argon2id** (OWASP baseline parameters), never logged
   or returned.
 - **httpOnly cookies**: `access` (JWT, 15 min, `Path=/`) and `refresh` (opaque
@@ -57,6 +63,10 @@ src/
 ├─ middleware/              # validateBody, errorHandler, notFound, rateLimit
 ├─ routes/                  # auth.routes.js, index.js
 └─ utils/                   # logger (pino), ApiError, asyncHandler
+
+docs/
+├─ API.md                   # human-readable auth reference
+└─ openapi.yaml             # OpenAPI 3.1 spec
 ```
 
 ## Running locally

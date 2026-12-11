@@ -1,0 +1,455 @@
+openapi: 3.1.0
+info:
+  title: Quill API
+  version: 0.1.0
+  summary: Authentication and health endpoints
+  description: |
+    Backend API for the Quill collaborative editor.
+
+    Authentication uses **httpOnly cookies** — `access` (JWT, 15 minutes) and
+    `refresh` (opaque token, 7 days). There is no `Authorization` header.
+    Browsers send the cookies automatically; non-browser clients must use a
+    cookie jar.
+
+    An expired access token is renewed silently on any authenticated request
+    when a valid refresh cookie is present.
+  contact:
+    name: Quill backend
+servers:
+  - url: http://localhost:4000/api
+    description: Local development
+tags:
+  - name: Health
+    description: Process liveness
+  - name: Auth
+    description: Registration, sessions, profile and password
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Server is running
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create an account
+      description: Creates a user and signs them in by setting the access and refresh cookies.
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+            example:
+              name: Ada Lovelace
+              email: ada@example.com
+              password: correct-horse-battery-staple
+      responses:
+        '201':
+          description: Account created. `Set-Cookie` contains `access` and `refresh`.
+          headers:
+            Set-Cookie:
+              description: access=...; refresh=...
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '409':
+          $ref: '#/components/responses/EmailTaken'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginInput'
+            example:
+              email: ada@example.com
+              password: correct-horse-battery-staple
+      responses:
+        '200':
+          description: Signed in. Sets both auth cookies.
+          headers:
+            Set-Cookie:
+              description: access=...; refresh=...
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/MalformedJson'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the current profile
+      description: |
+        Returns the signed-in user. Missing or expired access cookies trigger a
+        silent renewal when the refresh cookie is still valid.
+      operationId: getMe
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Auth]
+      summary: Update the current profile
+      description: Send at least one of `name` or `avatarUrl`. Use `null` or an empty string to clear the avatar.
+      operationId: updateMe
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileInput'
+            example:
+              name: Ada Byron
+              avatarUrl: https://example.com/ada.png
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/password:
+    patch:
+      tags: [Auth]
+      summary: Change the password
+      description: |
+        Verifies `currentPassword`, stores the new hash and revokes every other
+        session. The session making the request stays signed in.
+      operationId: changePassword
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordInput'
+            example:
+              currentPassword: correct-horse-battery-staple
+              newPassword: a-brand-new-password
+      responses:
+        '204':
+          description: Password changed. Other sessions revoked.
+        '401':
+          $ref: '#/components/responses/InvalidPassword'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate the refresh token
+      description: |
+        Exchanges the refresh cookie for a new access token **and** a new refresh
+        token. The old refresh token is deleted. Mostly optional because access
+        tokens renew silently.
+      operationId: refresh
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Rotated. Sets both auth cookies.
+          headers:
+            Set-Cookie:
+              description: access=...; refresh=...
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/SessionExpired'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Sign out
+      description: Deletes the session and clears both cookies. Idempotent.
+      operationId: logout
+      security:
+        - refreshCookie: []
+      responses:
+        '204':
+          description: Signed out. `Set-Cookie` clears `access` and `refresh`.
+
+components:
+  securitySchemes:
+    accessCookie:
+      type: apiKey
+      in: cookie
+      name: access
+      description: 15-minute JWT issued by register/login.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh
+      description: 7-day rotating token issued by register/login.
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, uptime, timestamp]
+      properties:
+        status:
+          type: string
+          example: ok
+        uptime:
+          type: integer
+          description: Process uptime in seconds
+          example: 42
+        timestamp:
+          type: string
+          format: date-time
+
+    User:
+      type: object
+      required: [id, name, email, avatarUrl]
+      properties:
+        id:
+          type: string
+          description: Mongo ObjectId as a string
+          example: 665f1c2ab7d4e93f0c9a1234
+        name:
+          type: string
+          maxLength: 80
+          example: Ada Lovelace
+        email:
+          type: string
+          format: email
+          example: ada@example.com
+        avatarUrl:
+          type: [string, 'null']
+          format: uri
+          description: Absolute URL, or null to use initials
+          example: null
+
+    UserResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+
+    RegisterInput:
+      type: object
+      required: [name, email, password]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+
+    LoginInput:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    UpdateProfileInput:
+      type: object
+      minProperties: 1
+      description: At least one property is required.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        avatarUrl:
+          type: [string, 'null']
+          format: uri
+          maxLength: 500
+          description: Empty string or null clears the avatar.
+
+    ChangePasswordInput:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Must differ from currentPassword.
+
+    ErrorDetail:
+      type: object
+      required: [path, message]
+      properties:
+        path:
+          type: string
+          example: password
+        message:
+          type: string
+          example: Password must be at least 8 characters long.
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, code]
+          properties:
+            message:
+              type: string
+            code:
+              type: string
+            details:
+              type: array
+              items:
+                $ref: '#/components/schemas/ErrorDetail'
+
+  responses:
+    Unauthorized:
+      description: Not authenticated
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Not authenticated.
+              code: UNAUTHENTICATED
+    InvalidCredentials:
+      description: Wrong email or password (generic)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Invalid email or password.
+              code: INVALID_CREDENTIALS
+    InvalidPassword:
+      description: The supplied current password is wrong
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Current password is incorrect.
+              code: INVALID_PASSWORD
+    SessionExpired:
+      description: The refresh session is missing, expired or already rotated
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Your session has expired. Please sign in again.
+              code: SESSION_EXPIRED
+    EmailTaken:
+      description: The email is already registered
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: An account with this email already exists.
+              code: EMAIL_TAKEN
+    ValidationError:
+      description: Request body failed validation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: 'Validation failed: Password must be at least 8 characters long.'
+              code: VALIDATION_ERROR
+              details:
+                - path: password
+                  message: Password must be at least 8 characters long.
+    MalformedJson:
+      description: The request body is not valid JSON
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Request body must be valid JSON.
+              code: MALFORMED_JSON
+    RateLimited:
+      description: Too many auth attempts
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Too many attempts. Please try again in a few minutes.
+              code: RATE_LIMITED

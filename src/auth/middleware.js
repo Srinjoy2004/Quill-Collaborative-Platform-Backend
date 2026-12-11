@@ -44,7 +44,7 @@ async function requireAuth(req, res, next) {
           const user = await User.findById(payload.sub)
 
           if (user) {
-            req.auth = { user: toPublicUser(user), via: 'access' }
+            req.auth = { user: toPublicUser(user), via: 'access', sessionId: payload.sid }
             next()
             return
           }
@@ -62,7 +62,7 @@ async function requireAuth(req, res, next) {
 
         if (user) {
           setAccessCookie(res, signAccessToken({ sub: String(user._id), sid: session.id }))
-          req.auth = { user: toPublicUser(user), via: 'refresh' }
+          req.auth = { user: toPublicUser(user), via: 'refresh', sessionId: session.id }
           next()
           return
         }

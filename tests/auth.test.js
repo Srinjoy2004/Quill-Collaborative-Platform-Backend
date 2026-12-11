@@ -226,6 +226,123 @@ describe('POST /api/auth/logout', () => {
   })
 })
 
+describe('PATCH /api/auth/me', () => {
+  it('updates the name and avatar', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/me')
+      .set('Cookie', cookiesFrom(registered))
+      .send({ name: 'Ada Byron', avatarUrl: 'https://example.com/ada.png' })
+
+    assert.equal(response.status, 200)
+    assert.equal(response.body.user.name, 'Ada Byron')
+    assert.equal(response.body.user.avatarUrl, 'https://example.com/ada.png')
+
+    const stored = await User.findById(response.body.user.id)
+    assert.equal(stored.name, 'Ada Byron')
+  })
+
+  it('clears the avatar when null is sent', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/me')
+      .set('Cookie', cookiesFrom(registered))
+      .send({ avatarUrl: null })
+
+    assert.equal(response.status, 200)
+    assert.equal(response.body.user.avatarUrl, null)
+  })
+
+  it('rejects an empty update with 422', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/me')
+      .set('Cookie', cookiesFrom(registered))
+      .send({})
+
+    assert.equal(response.status, 422)
+    assert.equal(response.body.error.code, 'VALIDATION_ERROR')
+  })
+
+  it('rejects an invalid avatar URL with 422', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/me')
+      .set('Cookie', cookiesFrom(registered))
+      .send({ avatarUrl: 'not-a-url' })
+
+    assert.equal(response.status, 422)
+    assert.equal(response.body.error.details[0].path, 'avatarUrl')
+  })
+
+  it('requires authentication', async () => {
+    const response = await request(app).patch('/api/auth/me').send({ name: 'Nobody' })
+    assert.equal(response.status, 401)
+  })
+})
+
+describe('PATCH /api/auth/password', () => {
+  const NEW_PASSWORD = 'a-brand-new-password'
+
+  it('rejects a wrong current password with 401', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/password')
+      .set('Cookie', cookiesFrom(registered))
+      .send({ currentPassword: 'wrong-password', newPassword: NEW_PASSWORD })
+
+    assert.equal(response.status, 401)
+    assert.equal(response.body.error.code, 'INVALID_PASSWORD')
+  })
+
+  it('rejects a new password that is too short', async () => {
+    const registered = await registerUser()
+    const response = await request(app)
+      .patch('/api/auth/password')
+      .set('Cookie', cookiesFrom(registered))
+      .send({ currentPassword: CREDENTIALS.password, newPassword: 'short' })
+
+    assert.equal(response.status, 422)
+    assert.equal(response.body.error.details[0].path, 'newPassword')
+  })
+
+  it('changes the password, keeps this session and revokes the others', async () => {
+    await registerUser()
+    const sessionA = await request(app)
+      .post('/api/auth/login')
+      .send({ email: CREDENTIALS.email, password: CREDENTIALS.password })
+    const sessionB = await request(app)
+      .post('/api/auth/login')
+      .send({ email: CREDENTIALS.email, password: CREDENTIALS.password })
+
+    const change = await request(app)
+      .patch('/api/auth/password')
+      .set('Cookie', cookiesFrom(sessionA))
+      .send({ currentPassword: CREDENTIALS.password, newPassword: NEW_PASSWORD })
+
+    assert.equal(change.status, 204)
+
+    // The session that changed the password still works.
+    const meA = await request(app).get('/api/auth/me').set('Cookie', cookiesFrom(sessionA))
+    assert.equal(meA.status, 200)
+
+    // The other session has been revoked.
+    const meB = await request(app).get('/api/auth/me').set('Cookie', cookiesFrom(sessionB))
+    assert.equal(meB.status, 401)
+
+    // Old password no longer works, new one does.
+    const oldLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: CREDENTIALS.email, password: CREDENTIALS.password })
+    assert.equal(oldLogin.status, 401)
+
+    const newLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: CREDENTIALS.email, password: NEW_PASSWORD })
+    assert.equal(newLogin.status, 200)
+  })
+})
+
 describe('unknown routes', () => {
   it('returns the error envelope', async () => {
     const response = await request(app).get('/api/nope')

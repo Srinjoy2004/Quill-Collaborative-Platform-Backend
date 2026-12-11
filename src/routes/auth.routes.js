@@ -11,7 +11,12 @@ const {
 } = require('../auth/cookies')
 const { authLimiter } = require('../middleware/rateLimit')
 const { validateBody } = require('../middleware/validate')
-const { registerSchema, loginSchema } = require('../validators/auth.schemas')
+const {
+  registerSchema,
+  loginSchema,
+  updateProfileSchema,
+  changePasswordSchema,
+} = require('../validators/auth.schemas')
 const { asyncHandler } = require('../utils/asyncHandler')
 const { ApiError } = require('../utils/ApiError')
 const authService = require('../services/auth.service')
@@ -89,5 +94,31 @@ authRouter.post(
 authRouter.get('/me', requireAuth, (req, res) => {
   res.status(200).json({ user: req.auth.user })
 })
+
+/** PATCH /api/auth/me → 200 { user } — update name and/or avatarUrl */
+authRouter.patch(
+  '/me',
+  requireAuth,
+  validateBody(updateProfileSchema),
+  asyncHandler(async (req, res) => {
+    const user = await authService.updateProfile(req.auth.user.id, req.body)
+    res.status(200).json({ user })
+  }),
+)
+
+/** PATCH /api/auth/password → 204 — change password, revoke other sessions */
+authRouter.patch(
+  '/password',
+  requireAuth,
+  validateBody(changePasswordSchema),
+  asyncHandler(async (req, res) => {
+    await authService.changePassword(
+      req.auth.user.id,
+      req.body,
+      req.auth.sessionId,
+    )
+    res.status(204).end()
+  }),
+)
 
 module.exports = { authRouter }
