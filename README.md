@@ -1,0 +1,402 @@
+# Backend
+
+Express + MongoDB (Atlas) + Yjs server for the Quill collaborative editor.
+The frontend in `../frontend` expects the API contract documented below.
+
+Stack: Node.js 24, Express 5, Mongoose 9, **JavaScript (CommonJS)**, `argon2`,
+`jsonwebtoken`, `zod`, `helmet`, `cors`, `express-rate-limit`, `pino`.
+
+No build step: the app runs straight from `src/` with `node` / `node --watch`.
+
+## Status
+
+| Layer | State |
+| --- | --- |
+| **Auth** — register / login / logout / refresh / me, JWT cookies, Argon2id | ✅ implemented |
+| Documents, members, versions, export | ⏳ next |
+| WebSocket / Yjs sync + persistence | ⏳ later |
+
+### What the auth layer does
+
+- `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`,
+  `POST /api/auth/refresh`, `GET /api/auth/me`.
+- Passwords hashed with **Argon2id** (OWASP baseline parameters), never logged
+  or returned.
+- **httpOnly cookies**: `access` (JWT, 15 min, `Path=/`) and `refresh` (opaque
+  64-char token, 7 days, `Path=/api`, stored in Mongo only as an HMAC).
+- Refresh tokens are **rotated** on every `/auth/refresh`; replaying an old one
+  returns 401 and clears the cookies.
+- `requireAuth` **silently renews** an expired access token from the refresh
+  cookie, so the current frontend (which never calls `/auth/refresh`) keeps the
+  user signed in.
+- Access tokens carry their session id, so **logout revokes them immediately**
+  rather than waiting for expiry.
+- Login timing is equalised for unknown emails; errors are generic.
+- Auth routes are rate limited (30 requests / 15 min / IP, disabled in tests).
+
+## Folder structure
+
+```
+src/
+├─ index.js                 # boot: env → Mongo → HTTP server + graceful shutdown
+├─ app.js                   # Express app: helmet, cors, json, cookies, routes, errors
+├─ config/env.js            # Zod-validated environment (native .env loader)
+├─ db/mongoose.js           # Mongo connection lifecycle
+├─ models/
+│  ├─ User.js               # name, email (unique), passwordHash (select: false), avatarUrl
+│  └─ Session.js            # hashed refresh tokens + TTL index
+├─ auth/
+│  ├─ password.js           # Argon2id hash / verify
+│  ├─ jwt.js                # sign / verify access tokens
+│  ├─ tokens.js             # refresh token generation + HMAC hashing
+│  ├─ cookies.js            # access / refresh cookie helpers
+│  └─ middleware.js         # requireAuth (+ silent renewal)
+├─ services/auth.service.js # register, login, refresh, findValidSession, logout
+├─ serializers/user.js      # PublicUser: { id, name, email, avatarUrl }
+├─ validators/auth.schemas.js
+├─ middleware/              # validateBody, errorHandler, notFound, rateLimit
+├─ routes/                  # auth.routes.js, index.js
+└─ utils/                   # logger (pino), ApiError, asyncHandler
+```
+
+## Running locally
+
+The frontend dev server proxies both `/api` and `/ws` to `http://localhost:4000`,
+so the backend only needs to listen on port 4000.
+
+```bash
+cd backend
+npm install
+cp .env.example .env        # then fill MONGODB_URI + the two secrets
+npm run dev
+```
+
+A `.env` with generated secrets is already present locally — just paste your
+**MongoDB Atlas** connection string into `MONGODB_URI`:
+
+```env
+MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/quill?retryWrites=true&w=majority
+```
+
+Generate fresh secrets with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
+
+Environment variables:
+
+```env
+NODE_ENV=development
+PORT=4000
+MONGODB_URI=mongodb+srv://...
+ACCESS_TOKEN_SECRET=...          # >= 32 chars
+REFRESH_TOKEN_SECRET=...         # >= 32 chars
+ACCESS_TOKEN_TTL_MINUTES=15
+REFRESH_TOKEN_TTL_DAYS=7
+CLIENT_ORIGIN=http://localhost:5173
+# COOKIE_DOMAIN=localhost
+LOG_LEVEL=info
+```
+
+### Scripts
+
+```bash
+npm run dev        # node --watch src/index.js (auto-restart)
+npm start          # node src/index.js
+npm test           # node --test + supertest + mongodb-memory-server
+```
+
+Once the server is up, `GET http://localhost:4000/api/health` should return
+`{ "status": "ok" }`.
+
+---
+
+## Conventions
+
+- All IDs are returned as **strings** (`id`), never Mongo `_id` objects.
+- All request and response bodies are JSON, except exports and websocket frames.
+- Auth uses **httpOnly cookies** (no `Authorization` header):
+  - `access` — JWT, 15 minutes, `Path=/`, `SameSite=Lax`, `Secure` in production.
+  - `refresh` — rotating refresh token, 7 days, `Path=/api` (widened from
+    `/api/auth` so any API request can silently renew the access token).
+- Cookies are sent automatically by the browser on both `fetch` and the
+  websocket upgrade, so the frontend needs no token handling.
+- Validate every body with Zod.
+- Errors use a single envelope:
+
+```json
+{ "error": { "message": "Human readable reason", "code": "OPTIONAL_CODE" } }
+```
+
+| Status | Meaning |
+| --- | --- |
+| 400 | Malformed request |
+| 401 | Not authenticated / bad credentials |
+| 403 | Authenticated but not allowed |
+| 404 | Document / version not found |
+| 409 | Conflict (e.g. email already invited) |
+| 422 | Validation failed |
+| 429 | Rate limited |
+
+`GET /api/auth/me` returning `401` is normal when the visitor is signed out.
+
+---
+
+## REST API
+
+### Auth
+
+#### `POST /api/auth/register`
+
+```json
+{ "name": "Ada Lovelace", "email": "ada@example.com", "password": "at-least-8-chars" }
+```
+
+`201` → `{ "user": { "id", "name", "email", "avatarUrl": null } }` and sets cookies.
+Hash with Argon2id. `409` if the email is already registered.
+
+#### `POST /api/auth/login`
+
+```json
+{ "email": "ada@example.com", "password": "..." }
+```
+
+`200` → `{ "user": { ... } }` and sets cookies. `401` with a generic message.
+
+#### `POST /api/auth/logout`
+
+`204`. Clears both cookies.
+
+#### `GET /api/auth/me`
+
+`200` → `{ "user": { ... } }` or `401`.
+
+### Documents
+
+`DocumentSummary`:
+
+```json
+{
+  "id": "665f...",
+  "title": "Product spec",
+  "role": "owner",
+  "previewText": "The first ~600 characters of plain text…",
+  "createdAt": "2026-12-11T09:00:00.000Z",
+  "updatedAt": "2026-12-11T10:30:00.000Z",
+  "owner": { "id": "665e...", "name": "Ada Lovelace" }
+}
+```
+
+#### `GET /api/docs?q=<search>`
+
+`200` → `{ "docs": [ DocumentSummary, ... ] }`
+
+Only documents the current user is a member of. `q` matches title and
+preview text (case-insensitive, Mongo text/regex). Sort by `updatedAt` desc.
+
+#### `POST /api/docs`
+
+```json
+{ "title": "Untitled document" }
+```
+
+`201` → `{ "doc": DocumentSummary }` with `role: "owner"`.
+Creates the document **and** an owner row in `document_members`.
+
+#### `GET /api/docs/:id`
+
+`200`:
+
+```json
+{
+  "doc": {
+    "...DocumentSummary fields...": true,
+    "members": [
+      {
+        "userId": "665e...",
+        "name": "Ada Lovelace",
+        "email": "ada@example.com",
+        "role": "owner",
+        "avatarUrl": null
+      }
+    ]
+  }
+}
+```
+
+`403` for non-members, `404` if missing.
+
+#### `PATCH /api/docs/:id`
+
+Editors and owners only.
+
+```json
+{ "title": "Roadmap Q1", "previewText": "Optional plain-text projection…" }
+```
+
+Both fields optional. `200` → `{ "doc": DocumentSummary }` (no members needed).
+
+#### `DELETE /api/docs/:id`
+
+Owner only. `204`. Delete the document, updates, snapshots, members, versions.
+
+### Members
+
+#### `GET /api/docs/:id/members`
+
+Any member. `200` → `{ "members": [ Member, ... ] }`.
+
+#### `POST /api/docs/:id/members`
+
+Owner only.
+
+```json
+{ "email": "grace@example.com", "role": "editor" }
+```
+
+Roles: `editor` | `commenter` | `viewer`. `201` → `{ "members": [ ... ] }`
+(the full updated list). `404` if no user with that email exists in the MVP
+(pending email invitations are a future feature), `409` if already a member.
+
+#### `PATCH /api/docs/:id/members/:userId`
+
+Owner only. `{ "role": "viewer" }` → `{ "members": [ ... ] }`.
+The owner cannot demote themselves.
+
+#### `DELETE /api/docs/:id/members/:userId`
+
+Owner only (or the member removing themselves). `204`. The owner cannot be
+removed.
+
+### Versions
+
+A version is a named snapshot of the Yjs state plus a preview captured by the
+client. The frontend restores versions **client-side** by applying
+`contentJSON` inside the live collaborative editor, so **no restore endpoint is
+required**.
+
+`VersionSummary`:
+
+```json
+{
+  "id": "6660...",
+  "name": "Before the launch rewrite",
+  "createdAt": "2026-12-11T10:00:00.000Z",
+  "createdBy": { "id": "665e...", "name": "Ada Lovelace" },
+  "previewText": "First lines of the document…"
+}
+```
+
+#### `GET /api/docs/:id/versions`
+
+Any member. `200` → `{ "versions": [ VersionSummary, ... ] }`, newest first.
+
+#### `POST /api/docs/:id/versions`
+
+Editors and owners only.
+
+```json
+{
+  "name": "Before the launch rewrite",
+  "previewHtml": "<h1>…</h1>",
+  "previewText": "Plain text preview",
+  "contentJSON": { "type": "doc", "content": [] }
+}
+```
+
+`201` → `{ "version": VersionSummary }`.
+
+Store `contentJSON` (ProseMirror JSON) and `previewHtml` as-is, plus the
+authoritative Yjs binary state (`Y.encodeStateAsUpdate`) and its update `seq`.
+If the live doc is not in memory, load it first. Cap the payload (e.g. 2 MB).
+
+#### `GET /api/docs/:id/versions/:versionId`
+
+Any member. `200` → `{ "version": { ...VersionSummary, "previewHtml": "...", "contentJSON": {...} } }`.
+
+#### `DELETE /api/docs/:id/versions/:versionId`
+
+Editors/owners (or the author). `204`.
+
+### Export
+
+#### `GET /api/docs/:id/export?format=html|txt|markdown`
+
+Any member. Responds with a file download:
+
+```
+Content-Type: text/html | text/plain | text/markdown
+Content-Disposition: attachment; filename="product-spec.html"
+```
+
+Walk the `Y.XmlFragment` named `default` (Tiptap/ProseMirror serialization) and
+emit HTML, strip tags for text, or convert simple blocks for Markdown. If that
+is too much for the first pass, return `previewText` for `txt` and a minimal
+HTML wrapper for `html`.
+
+---
+
+## WebSocket / Yjs sync
+
+- URL: `wss://host/ws/:docId` — the frontend uses `ws(s)://…/ws` as the
+  provider base URL and y-websocket appends the document id.
+- Auth: cookies are sent on the upgrade request. Verify the access JWT and the
+  document membership **before** `handleUpgrade`. Reject with HTTP `401`/`403`.
+- On a terminal rejection after upgrade, close with code `4401` (auth),
+  `4403` (forbidden) or `4404` (not found). The frontend stops reconnecting on
+  `4400–4499`.
+- Protocol: standard Yjs binary messages:
+  - `0` sync (`syncProtocol`)
+  - `1` awareness (`awarenessProtocol`)
+  - `3` query awareness
+- On connect: send sync step 1, then all awareness states. Relay updates to
+  every other connection for the document.
+- Awareness is ephemeral; never persist it. Remove a client's state on close.
+- The shared fragment name is **`default`** (`ydoc.getXmlFragment('default')`).
+- Read-only enforcement: for `viewer` and `commenter` connections, ignore
+  client sync writes (step 2 / update messages) while still serving sync steps.
+  Use `decoder.pos` to peek at the sub-message type.
+- `maxPayload`: 5 MB.
+- Close all sockets with `1001` on shutdown and flush documents first.
+
+### Persistence model
+
+```
+documents            { _id, title, ownerId, previewText, createdAt, updatedAt }
+document_members     { docId, userId, role, createdAt }
+document_updates     { docId, seq, update: BinData, createdAt }
+document_snapshots   { docId, seq, state: BinData, createdAt }
+versions             { docId, name, state, seq, previewHtml, previewText,
+                       contentJSON, createdBy, createdAt }
+users                { _id, name, email, passwordHash, avatarUrl, createdAt }
+```
+
+Indexes:
+
+```js
+users:             { email: 1 } unique
+document_members:  { docId: 1, userId: 1 } unique, { userId: 1 }
+document_updates:  { docId: 1, seq: 1 } unique
+document_snapshots:{ docId: 1, seq: -1 }
+documents:         { ownerId: 1 }, text index { title, previewText }
+versions:          { docId: 1, createdAt: -1 }
+```
+
+Load: newest snapshot + all updates with a greater `seq`. Flush: debounce
+updates ~1 s, store one `Y.mergeUpdates` per flush. Compact every ~200 updates
+or 5 minutes: write a snapshot, then delete updates covered by it. See
+`PLAN.md` §5 for the exact algorithm and the eviction/graceful-shutdown notes.
+
+---
+
+## CORS
+
+With the Vite proxy the frontend is same-origin, so CORS is only needed if you
+run the client on a different origin. Then:
+
+```js
+cors({ origin: process.env.CLIENT_ORIGIN, credentials: true })
+```
+
+Also validate the `Origin` header on the websocket upgrade.

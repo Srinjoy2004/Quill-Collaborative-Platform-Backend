@@ -1,0 +1,69 @@
+'use strict'
+
+const fs = require('node:fs')
+const path = require('node:path')
+const z = require('zod')
+
+// Node's built-in .env loader (>= 20.12). Existing variables win, which lets
+// tests inject their own values before this module is required.
+const envFilePath = path.resolve(process.cwd(), '.env')
+if (fs.existsSync(envFilePath)) {
+  process.loadEnvFile(envFilePath)
+}
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
+
+  MONGODB_URI: z
+    .string()
+    .trim()
+    .min(1, 'MONGODB_URI is required — paste your MongoDB Atlas connection string.'),
+
+  ACCESS_TOKEN_SECRET: z
+    .string()
+    .min(32, 'ACCESS_TOKEN_SECRET must be at least 32 characters long.'),
+  REFRESH_TOKEN_SECRET: z
+    .string()
+    .min(32, 'REFRESH_TOKEN_SECRET must be at least 32 characters long.'),
+  ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(7),
+
+  CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
+  COOKIE_DOMAIN: z.string().trim().optional(),
+
+  LOG_LEVEL: z
+    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+    .default('info'),
+})
+
+const parsed = envSchema.safeParse(process.env)
+
+if (!parsed.success) {
+  const lines = parsed.error.issues.map((issue) => {
+    const field = issue.path.join('.') || '(root)'
+    return `  - ${field}: ${issue.message}`
+  })
+
+  console.error(
+    [
+      '',
+      'Invalid environment configuration:',
+      ...lines,
+      '',
+      'Copy `.env.example` to `.env` and fill in the missing values.',
+      '',
+    ].join('\n'),
+  )
+
+  throw new Error('Invalid environment configuration')
+}
+
+const env = parsed.data
+
+module.exports = {
+  env,
+  isDevelopment: env.NODE_ENV === 'development',
+  isProduction: env.NODE_ENV === 'production',
+  isTest: env.NODE_ENV === 'test',
+}
