@@ -1,7 +1,7 @@
-# Quill API — Authentication
+# Quill API — Reference
 
-Human-readable reference for the authentication layer. The machine-readable
-version is [`openapi.yaml`](./openapi.yaml) (OpenAPI 3.1).
+Human-readable reference for the REST API. The machine-readable version is
+[`openapi.yaml`](./openapi.yaml) (OpenAPI 3.1).
 
 - **Base URL (local):** `http://localhost:4000/api`
 - **Content type:** `application/json` everywhere except file downloads and
@@ -90,6 +90,14 @@ Every error has the same shape:
 | `MALFORMED_JSON` | 400 | Body is not valid JSON |
 | `RATE_LIMITED` | 429 | Too many auth attempts |
 | `NOT_FOUND` | 404 | Unknown route |
+| `DOCUMENT_NOT_FOUND` | 404 | Missing or malformed document id |
+| `MEMBER_NOT_FOUND` | 404 | No such member on the document |
+| `INVITEE_NOT_FOUND` | 404 | No account with the invited email |
+| `DOCUMENT_FORBIDDEN` | 403 | Authenticated but not a member |
+| `INSUFFICIENT_ROLE` | 403 | Role too low for the action |
+| `ALREADY_A_MEMBER` | 409 | The person already has access |
+| `OWNER_ROLE_IMMUTABLE` | 409 | The owner role cannot be changed |
+| `CANNOT_REMOVE_OWNER` | 409 | The owner cannot be removed |
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
 
 ### Rate limiting
@@ -111,6 +119,15 @@ Every error has the same shape:
 | `PATCH` | `/auth/password` | access | Change password |
 | `POST` | `/auth/refresh` | refresh | Rotate the refresh token |
 | `POST` | `/auth/logout` | refresh | Revoke the session |
+| `GET` | `/docs?q=` | access | List documents the user can access |
+| `POST` | `/docs` | access | Create a document |
+| `GET` | `/docs/:id` | member | Metadata + members |
+| `PATCH` | `/docs/:id` | editor+ | Rename / update preview text |
+| `DELETE` | `/docs/:id` | owner | Delete document |
+| `GET` | `/docs/:id/members` | member | Member list |
+| `POST` | `/docs/:id/members` | owner | Invite by email |
+| `PATCH` | `/docs/:id/members/:userId` | owner | Change a member role |
+| `DELETE` | `/docs/:id/members/:userId` | owner / self | Remove access |
 
 ---
 
@@ -334,6 +351,251 @@ curl -i -b cookies.txt -c cookies.txt -X POST http://localhost:4000/api/auth/log
 
 ---
 
+## Documents
+
+Every document belongs to an **owner** and has a membership row for each user
+with access. Roles are ranked `viewer < commenter < editor < owner`.
+
+| Action | viewer | commenter | editor | owner |
+| --- | --- | --- | --- | --- |
+| List / open / read members | ✅ | ✅ | ✅ | ✅ |
+| Rename, update preview text | — | — | ✅ | ✅ |
+| Invite, change roles, remove others | — | — | — | ✅ |
+| Leave the document | ✅ | ✅ | ✅ | — |
+| Delete the document | — | — | — | ✅ |
+
+`commenter` is currently read-only; comments are a later feature.
+
+### Shapes
+
+**DocumentSummary**
+
+```json
+{
+  "id": "665f1c2ab7d4e93f0c9a1234",
+  "title": "Product spec",
+  "role": "owner",
+  "previewText": "The first ~600 characters of plain text…",
+  "createdAt": "2026-12-11T09:00:00.000Z",
+  "updatedAt": "2026-12-11T10:30:00.000Z",
+  "owner": { "id": "665e1c2ab7d4e93f0c9a0001", "name": "Ada Lovelace" }
+}
+```
+
+**Member**
+
+```json
+{
+  "userId": "665e1c2ab7d4e93f0c9a0001",
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "role": "owner",
+  "avatarUrl": null
+}
+```
+
+---
+
+### `GET /docs?q=<search>`
+
+Any signed-in user. Returns only documents they are a member of, most recently
+updated first. `q` matches the title and preview text, case-insensitively, and
+is treated as literal text (regex characters are escaped). Results are capped
+at 200.
+
+**200**
+
+```json
+{ "docs": [ { "...DocumentSummary...": true } ] }
+```
+
+```bash
+curl -b cookies.txt "http://localhost:4000/api/docs?q=roadmap"
+```
+
+---
+
+### `POST /docs`
+
+Creates the document and an `owner` membership for the current user.
+
+**Request**
+
+```json
+{ "title": "Untitled document" }
+```
+
+`title` is optional (1–200 characters); it defaults to `Untitled document`.
+
+**201**
+
+```json
+{ "doc": { "...DocumentSummary...": true, "role": "owner" } }
+```
+
+**422** `VALIDATION_ERROR` (empty or too long title)
+
+```bash
+curl -b cookies.txt -X POST http://localhost:4000/api/docs \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Product spec"}'
+```
+
+---
+
+### `GET /docs/:id`
+
+Any member. Returns the document plus its full member list.
+
+**200**
+
+```json
+{
+  "doc": {
+    "...DocumentSummary...": true,
+    "members": [ { "...Member...": true } ]
+  }
+}
+```
+
+**403** `DOCUMENT_FORBIDDEN` (authenticated non-member) ·
+**404** `DOCUMENT_NOT_FOUND` (unknown or malformed id)
+
+---
+
+### `PATCH /docs/:id`
+
+Editors and owners. Send at least one field.
+
+**Request**
+
+```json
+{
+  "title": "Roadmap Q1",
+  "previewText": "Quarterly planning notes"
+}
+```
+
+| Field | Rules |
+| --- | --- |
+| `title` | optional, 1–200 characters, trimmed |
+| `previewText` | optional, max 2000 characters |
+
+**200** → `{ "doc": DocumentSummary }` (with the caller's role)
+
+**403** `INSUFFICIENT_ROLE` · **404** `DOCUMENT_NOT_FOUND` ·
+**422** `VALIDATION_ERROR`
+
+The frontend sends `previewText` from the editor about 1.5 s after typing stops,
+so the list has a useful snippet without the server parsing Yjs state.
+
+---
+
+### `DELETE /docs/:id`
+
+Owner only. Deletes the document and its membership rows.
+
+**204** — empty body.
+
+**403** `INSUFFICIENT_ROLE` · **404** `DOCUMENT_NOT_FOUND`
+
+```bash
+curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/665f1c2ab7d4e93f0c9a1234
+```
+
+---
+
+### `GET /docs/:id/members`
+
+Any member.
+
+**200** → `{ "members": [ Member, ... ] }`, in join order.
+
+---
+
+### `POST /docs/:id/members`
+
+Owner only. Invites an **existing account** by email.
+
+**Request**
+
+```json
+{ "email": "grace@example.com", "role": "editor" }
+```
+
+`role` is one of `editor`, `commenter`, `viewer` (`owner` is not assignable).
+
+**201** → `{ "members": [ ...updated list... ] }`
+
+**403** `INSUFFICIENT_ROLE` · **404** `INVITEE_NOT_FOUND` (no such account) ·
+**409** `ALREADY_A_MEMBER` · **422** `VALIDATION_ERROR`
+
+```bash
+curl -b cookies.txt -X POST http://localhost:4000/api/docs/665f.../members \
+  -H "Content-Type: application/json" \
+  -d '{"email":"grace@example.com","role":"editor"}'
+```
+
+> Email invitations that work before sign-up are a future feature; for now the
+> person must already have an account.
+
+---
+
+### `PATCH /docs/:id/members/:userId`
+
+Owner only.
+
+**Request**
+
+```json
+{ "role": "viewer" }
+```
+
+**200** → `{ "members": [ ...updated list... ] }`
+
+**403** `INSUFFICIENT_ROLE` · **404** `MEMBER_NOT_FOUND` ·
+**409** `OWNER_ROLE_IMMUTABLE` (the owner's role can't change) ·
+**422** `VALIDATION_ERROR`
+
+---
+
+### `DELETE /docs/:id/members/:userId`
+
+The owner can remove anyone; any member can remove themselves (leave). The
+owner can never be removed.
+
+**204** — empty body.
+
+**403** `INSUFFICIENT_ROLE` · **404** `MEMBER_NOT_FOUND` ·
+**409** `CANNOT_REMOVE_OWNER`
+
+---
+
+### Documents example flow
+
+```bash
+# 1. Create a document (saves its id in the response)
+curl -s -b cookies.txt -X POST http://localhost:4000/api/docs \
+  -H "Content-Type: application/json" -d '{"title":"Product spec"}'
+
+# 2. List / search
+curl -s -b cookies.txt "http://localhost:4000/api/docs?q=product"
+
+# 3. Rename
+curl -s -b cookies.txt -X PATCH http://localhost:4000/api/docs/<id> \
+  -H "Content-Type: application/json" -d '{"title":"Product spec v2"}'
+
+# 4. Invite a teammate (must already have an account)
+curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/members \
+  -H "Content-Type: application/json" \
+  -d '{"email":"grace@example.com","role":"editor"}'
+
+# 5. Delete (owner only)
+curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/<id>
+```
+
+---
+
 ## Full example flow
 
 ```bash
@@ -378,18 +640,24 @@ Invoke-RestMethod -Uri http://localhost:4000/api/auth/me -WebSession $session
 - The client calls these endpoints from `frontend/src/api/auth.ts`:
   `me`, `login`, `register`, `logout`, `updateProfile`, `changePassword`.
 - `updateProfile` is wired to the **Profile** dialog in the account menu.
+- Document calls live in `frontend/src/api/docs.ts` and are wired into
+  `DocumentsPage` (list/search/create/delete), `DocumentPage` (open/rename/
+  delete), `DocumentCard` and `ShareModal` (members and roles).
 - Email changes are not supported yet. There is no password-reset email flow.
 
 ## Implementation map
 
 | Concern | File |
 | --- | --- |
-| Routes | `src/routes/auth.routes.js` |
-| Business logic | `src/services/auth.service.js` |
+| Auth routes | `src/routes/auth.routes.js` |
+| Auth business logic | `src/services/auth.service.js` |
 | JWT sign/verify | `src/auth/jwt.js` |
 | Refresh tokens + HMAC | `src/auth/tokens.js` |
 | Cookies | `src/auth/cookies.js` |
 | `requireAuth` + silent renewal | `src/auth/middleware.js` |
-| Validation schemas | `src/validators/auth.schemas.js` |
-| User / Session models | `src/models/User.js`, `src/models/Session.js` |
-| Tests | `tests/auth.test.js` |
+| Document routes | `src/routes/docs.routes.js` |
+| Document business logic + roles | `src/services/docs.service.js` |
+| Document serializers | `src/serializers/document.js` |
+| Validation schemas | `src/validators/auth.schemas.js`, `src/validators/docs.schemas.js` |
+| Models | `src/models/User.js`, `Session.js`, `Document.js`, `DocumentMember.js` |
+| Tests | `tests/auth.test.js`, `tests/docs.test.js` |

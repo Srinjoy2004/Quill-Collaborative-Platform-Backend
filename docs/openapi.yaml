@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Quill API
   version: 0.1.0
-  summary: Authentication and health endpoints
+  summary: Authentication, documents and health endpoints
   description: |
     Backend API for the Quill collaborative editor.
 
@@ -13,6 +13,9 @@ info:
 
     An expired access token is renewed silently on any authenticated request
     when a valid refresh cookie is present.
+
+    Documents are only visible to their members. Roles are ranked
+    `viewer < commenter < editor < owner`.
   contact:
     name: Quill backend
 servers:
@@ -23,6 +26,8 @@ tags:
     description: Process liveness
   - name: Auth
     description: Registration, sessions, profile and password
+  - name: Documents
+    description: Document CRUD, search and roles
 paths:
   /health:
     get:
@@ -224,6 +229,250 @@ paths:
         '204':
           description: Signed out. `Set-Cookie` clears `access` and `refresh`.
 
+  /docs:
+    get:
+      tags: [Documents]
+      summary: List accessible documents
+      description: |
+        Documents the current user is a member of, most recently updated first.
+        `q` matches the title and preview text case-insensitively.
+      operationId: listDocuments
+      security:
+        - accessCookie: []
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Search term matched against title and preview text.
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        '200':
+          description: Documents visible to the current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Documents]
+      summary: Create a document
+      description: Creates the document and an `owner` membership for the current user.
+      operationId: createDocument
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentInput'
+            example:
+              title: Untitled document
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /docs/{docId}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [Documents]
+      summary: Get a document
+      description: |
+        Metadata plus the full member list. Non-members receive `403`;
+        unknown or malformed ids receive `404`.
+      operationId: getDocument
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Document with its members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/DocumentForbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+    patch:
+      tags: [Documents]
+      summary: Rename a document or update its preview text
+      description: Editors and owners only. Send at least one field.
+      operationId: updateDocument
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentInput'
+            example:
+              title: Roadmap Q1
+              previewText: Quarterly planning notes
+      responses:
+        '200':
+          description: Updated document summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Documents]
+      summary: Delete a document
+      description: Owner only. Also removes the document's membership rows.
+      operationId: deleteDocument
+      security:
+        - accessCookie: []
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+
+  /docs/{docId}/members:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [Documents]
+      summary: List document members
+      description: Any member can read the list.
+      operationId: listMembers
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Members in join order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembersResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/DocumentForbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+    post:
+      tags: [Documents]
+      summary: Invite a member by email
+      description: |
+        Owner only. The invited person must already have an account
+        (`404 INVITEE_NOT_FOUND` otherwise). `409 ALREADY_A_MEMBER` if they
+        already have access.
+      operationId: inviteMember
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteMemberInput'
+            example:
+              email: grace@example.com
+              role: editor
+      responses:
+        '201':
+          description: Updated member list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembersResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/InviteeNotFound'
+        '409':
+          $ref: '#/components/responses/AlreadyMember'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /docs/{docId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/UserId'
+    patch:
+      tags: [Documents]
+      summary: Change a member's role
+      description: Owner only. The owner's own role cannot be changed.
+      operationId: updateMemberRole
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMemberRoleInput'
+            example:
+              role: viewer
+      responses:
+        '200':
+          description: Updated member list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembersResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/OwnerRoleImmutable'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Documents]
+      summary: Remove a member
+      description: |
+        Owner can remove anyone; a member can remove themselves. The owner
+        can never be removed.
+      operationId: removeMember
+      security:
+        - accessCookie: []
+      responses:
+        '204':
+          description: Removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/CannotRemoveOwner'
+
 components:
   securitySchemes:
     accessCookie:
@@ -236,6 +485,22 @@ components:
       in: cookie
       name: refresh
       description: 7-day rotating token issued by register/login.
+
+  parameters:
+    DocId:
+      name: docId
+      in: path
+      required: true
+      description: Document id
+      schema:
+        type: string
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: Member user id
+      schema:
+        type: string
 
   schemas:
     HealthResponse:
@@ -340,6 +605,148 @@ components:
           minLength: 8
           maxLength: 128
           description: Must differ from currentPassword.
+
+    Role:
+      type: string
+      enum: [owner, editor, commenter, viewer]
+
+    AssignableRole:
+      type: string
+      enum: [editor, commenter, viewer]
+      description: Roles an owner can hand out; `owner` is not assignable.
+
+    DocumentOwner:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+
+    DocumentSummary:
+      type: object
+      required: [id, title, role, previewText, createdAt, updatedAt, owner]
+      properties:
+        id:
+          type: string
+          description: Mongo ObjectId as a string
+        title:
+          type: string
+          maxLength: 200
+        role:
+          $ref: '#/components/schemas/Role'
+        previewText:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Plain-text projection used by the list and search
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        owner:
+          anyOf:
+            - $ref: '#/components/schemas/DocumentOwner'
+            - type: 'null'
+
+    Member:
+      type: object
+      required: [userId, name, email, role, avatarUrl]
+      properties:
+        userId:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/Role'
+        avatarUrl:
+          type: [string, 'null']
+          format: uri
+
+    DocumentListResponse:
+      type: object
+      required: [docs]
+      properties:
+        docs:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentSummary'
+
+    DocumentResponse:
+      type: object
+      required: [doc]
+      properties:
+        doc:
+          $ref: '#/components/schemas/DocumentSummary'
+
+    DocumentDetailResponse:
+      type: object
+      required: [doc]
+      properties:
+        doc:
+          allOf:
+            - $ref: '#/components/schemas/DocumentSummary'
+            - type: object
+              required: [members]
+              properties:
+                members:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/Member'
+
+    MembersResponse:
+      type: object
+      required: [members]
+      properties:
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+
+    CreateDocumentInput:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          default: Untitled document
+
+    UpdateDocumentInput:
+      type: object
+      minProperties: 1
+      description: At least one property is required.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        previewText:
+          type: string
+          maxLength: 2000
+
+    InviteMemberInput:
+      type: object
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+
+    UpdateMemberRoleInput:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/AssignableRole'
 
     ErrorDetail:
       type: object
@@ -453,3 +860,83 @@ components:
             error:
               message: Too many attempts. Please try again in a few minutes.
               code: RATE_LIMITED
+    DocumentForbidden:
+      description: The caller is not a member of the document
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: You do not have access to this document.
+              code: DOCUMENT_FORBIDDEN
+    InsufficientRole:
+      description: The caller is not a member, or their role is too low
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: You do not have permission to edit this document.
+              code: INSUFFICIENT_ROLE
+    DocumentNotFound:
+      description: No document with that id
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Document not found.
+              code: DOCUMENT_NOT_FOUND
+    MemberNotFound:
+      description: No such member on the document
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Member not found.
+              code: MEMBER_NOT_FOUND
+    InviteeNotFound:
+      description: No account exists with that email address
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: No account with that email exists yet. Ask them to sign up first.
+              code: INVITEE_NOT_FOUND
+    AlreadyMember:
+      description: The person already has access to the document
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: That person already has access to this document.
+              code: ALREADY_A_MEMBER
+    OwnerRoleImmutable:
+      description: The owner role cannot be changed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: The owner role cannot be changed.
+              code: OWNER_ROLE_IMMUTABLE
+    CannotRemoveOwner:
+      description: The owner cannot be removed from the document
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: The owner cannot be removed from the document.
+              code: CANNOT_REMOVE_OWNER

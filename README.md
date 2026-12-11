@@ -16,7 +16,8 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 | Layer | State |
 | --- | --- |
 | **Auth** — register / login / logout / refresh / me / profile / password, JWT cookies, Argon2id | ✅ implemented |
-| Documents, members, versions, export | ⏳ next |
+| **Documents** — create / rename / delete / list / search, members & roles | ✅ implemented |
+| Versions / export | ⏳ next |
 | WebSocket / Yjs sync + persistence | ⏳ later |
 
 ### What the auth layer does
@@ -40,6 +41,19 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 - Login timing is equalised for unknown emails; errors are generic.
 - Auth routes are rate limited (30 requests / 15 min / IP, disabled in tests).
 
+### What the documents layer does
+
+- `GET /api/docs?q=` lists the caller's documents (role included), newest
+  activity first; `q` searches title and preview text case-insensitively.
+- `POST /api/docs` creates the document **and** its `owner` membership.
+- `GET /api/docs/:id` returns metadata plus the full member list; non-members
+  get `403`, unknown ids `404`.
+- `PATCH /api/docs/:id` lets editors/owners rename and update `previewText`.
+- `DELETE /api/docs/:id` is owner only and removes the membership rows too.
+- Members: invite an existing account by email, change roles, remove people
+  (or leave yourself). Only the owner can manage other members, and the owner
+  role can never be changed or removed.
+
 ## Folder structure
 
 ```
@@ -50,22 +64,30 @@ src/
 ├─ db/mongoose.js           # Mongo connection lifecycle
 ├─ models/
 │  ├─ User.js               # name, email (unique), passwordHash (select: false), avatarUrl
-│  └─ Session.js            # hashed refresh tokens + TTL index
+│  ├─ Session.js            # hashed refresh tokens + TTL index
+│  ├─ Document.js           # title, ownerId, previewText + timestamps
+│  └─ DocumentMember.js     # docId + userId unique, role enum
 ├─ auth/
 │  ├─ password.js           # Argon2id hash / verify
 │  ├─ jwt.js                # sign / verify access tokens
 │  ├─ tokens.js             # refresh token generation + HMAC hashing
 │  ├─ cookies.js            # access / refresh cookie helpers
 │  └─ middleware.js         # requireAuth (+ silent renewal)
-├─ services/auth.service.js # register, login, refresh, findValidSession, logout
-├─ serializers/user.js      # PublicUser: { id, name, email, avatarUrl }
-├─ validators/auth.schemas.js
+├─ services/
+│  ├─ auth.service.js       # register, login, refresh, findValidSession, logout
+│  └─ docs.service.js       # documents CRUD, search, members, role checks
+├─ serializers/
+│  ├─ user.js               # PublicUser: { id, name, email, avatarUrl }
+│  └─ document.js           # DocumentSummary + Member
+├─ validators/
+│  ├─ auth.schemas.js
+│  └─ docs.schemas.js
 ├─ middleware/              # validateBody, errorHandler, notFound, rateLimit
-├─ routes/                  # auth.routes.js, index.js
+├─ routes/                  # auth.routes.js, docs.routes.js, index.js
 └─ utils/                   # logger (pino), ApiError, asyncHandler
 
 docs/
-├─ API.md                   # human-readable auth reference
+├─ API.md                   # human-readable API reference
 └─ openapi.yaml             # OpenAPI 3.1 spec
 ```
 
@@ -249,7 +271,8 @@ Both fields optional. `200` → `{ "doc": DocumentSummary }` (no members needed)
 
 #### `DELETE /api/docs/:id`
 
-Owner only. `204`. Delete the document, updates, snapshots, members, versions.
+Owner only. `204`. Deletes the document and its membership rows. Versions,
+Yjs updates and snapshots join this cascade when those layers land.
 
 ### Members
 
