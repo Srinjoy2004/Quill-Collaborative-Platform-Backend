@@ -4,7 +4,10 @@ const mongoose = require('mongoose')
 
 const { Document } = require('../models/Document')
 const { DocumentMember } = require('../models/DocumentMember')
+const { DocumentSnapshot } = require('../models/DocumentSnapshot')
+const { DocumentUpdate } = require('../models/DocumentUpdate')
 const { User } = require('../models/User')
+const { discardDocument } = require('../realtime/docManager')
 const { ApiError } = require('../utils/ApiError')
 const { toDocumentSummary, toMember } = require('../serializers/document')
 
@@ -162,14 +165,18 @@ async function updateDocument(userId, docId, input) {
   return toDocumentSummary(updated, membership.role, updated.ownerId)
 }
 
-/** Owner only. Removes membership rows with the document. */
+/** Owner only. Removes membership rows, realtime state and Yjs history. */
 async function deleteDocument(userId, docId) {
   const { doc } = await requireDocument(docId, userId, 'owner')
 
-  // Versions / Yjs updates / snapshots will be added to this cascade as those
-  // layers land.
+  // Drop the in-memory Y.Doc without flushing: the document is being deleted,
+  // so writing its pending updates back would leave orphan rows behind.
+  discardDocument(doc._id)
+
   await Promise.all([
     DocumentMember.deleteMany({ docId: doc._id }),
+    DocumentUpdate.deleteMany({ docId: doc._id }),
+    DocumentSnapshot.deleteMany({ docId: doc._id }),
     Document.deleteOne({ _id: doc._id }),
   ])
 }

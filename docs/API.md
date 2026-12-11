@@ -1,7 +1,10 @@
 # Quill API — Reference
 
-Human-readable reference for the REST API. The machine-readable version is
-[`openapi.yaml`](./openapi.yaml) (OpenAPI 3.1).
+Human-readable reference for the REST API and the realtime WebSocket endpoint.
+The machine-readable version of the REST surface is
+[`openapi.yaml`](./openapi.yaml) (OpenAPI 3.1); OpenAPI does not describe
+WebSocket endpoints, so those live in [Realtime (WebSocket)](#realtime-websocket)
+below.
 
 - **Base URL (local):** `http://localhost:4000/api`
 - **Content type:** `application/json` everywhere except file downloads and
@@ -596,6 +599,59 @@ curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/<id>
 
 ---
 
+## Realtime (WebSocket)
+
+The collaborative document is a **Yjs** document synced over a WebSocket that
+lives on the same HTTP server as the REST API. The browser uses the stock
+`y-websocket` provider, so no custom client code is required.
+
+| Item | Value |
+| --- | --- |
+| URL | `ws://<host>/ws/<documentId>` (also `/ws?doc=<documentId>`) |
+| Auth | the same `access` (and `refresh`) cookies, read during the HTTP upgrade |
+| Protocol | binary `y-websocket` v3: sync step 1/2, Yjs updates, awareness |
+| Origin | must match `CLIENT_ORIGIN` when that variable is set |
+
+### Roles on the wire
+
+| Role | Receives updates | May send updates |
+| --- | --- | --- |
+| `owner` | ✅ | ✅ |
+| `editor` | ✅ | ✅ |
+| `commenter` | ✅ | ❌ dropped |
+| `viewer` | ✅ | ❌ dropped |
+
+### Close codes
+
+The server accepts the upgrade and then closes with a terminal code, so the
+browser provider surfaces a `closed` event instead of retrying forever:
+
+| Code | Meaning |
+| --- | --- |
+| `4400` | malformed URL or missing `doc` id |
+| `4401` | not authenticated / expired access cookie (client refreshes and retries) |
+| `4403` | origin not allowed, or authenticated but not a member of the document |
+| `4404` | document does not exist |
+| `1011` | unexpected server error during the upgrade |
+
+### Persistence
+
+- Merged updates are appended to `document_updates` after a short debounce
+  (`FLUSH_INTERVAL_MS`, default 1 s).
+- When the last client leaves, the document is flushed, compacted into
+  `document_snapshots` (`SNAPSHOT_EVERY_UPDATES`) and evicted after
+  `DOC_EVICT_MS` (default 60 s).
+- Re-opening a document replays the newest snapshot plus any later updates, so
+  content survives restarts. Awareness is never persisted.
+- `SIGINT`/`SIGTERM` flushes and snapshots every open document before Mongo
+  disconnects.
+
+Tunables live in [`../.env.example`](../.env.example):
+`MAX_WS_PAYLOAD_BYTES`, `FLUSH_INTERVAL_MS`, `SNAPSHOT_EVERY_UPDATES`,
+`DOC_EVICT_MS`, `WS_HEARTBEAT_MS`.
+
+---
+
 ## Full example flow
 
 ```bash
@@ -659,5 +715,9 @@ Invoke-RestMethod -Uri http://localhost:4000/api/auth/me -WebSession $session
 | Document business logic + roles | `src/services/docs.service.js` |
 | Document serializers | `src/serializers/document.js` |
 | Validation schemas | `src/validators/auth.schemas.js`, `src/validators/docs.schemas.js` |
-| Models | `src/models/User.js`, `Session.js`, `Document.js`, `DocumentMember.js` |
-| Tests | `tests/auth.test.js`, `tests/docs.test.js` |
+| Models | `src/models/User.js`, `Session.js`, `Document.js`, `DocumentMember.js`, `DocumentUpdate.js`, `DocumentSnapshot.js` |
+| WebSocket upgrade + auth | `src/realtime/server.js` |
+| In-memory docs + broadcast | `src/realtime/docManager.js` |
+| Sync / awareness frames | `src/realtime/protocol.js` |
+| Update log + snapshots | `src/realtime/persistence.js` |
+| Tests | `tests/auth.test.js`, `tests/docs.test.js`, `tests/realtime.test.js` |

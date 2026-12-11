@@ -32,6 +32,15 @@ const envSchema = z.object({
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   COOKIE_DOMAIN: z.string().trim().optional(),
 
+  // -------------------------------------------------------------------------
+  // Realtime (Yjs over WebSocket)
+  // -------------------------------------------------------------------------
+  MAX_WS_PAYLOAD_BYTES: z.coerce.number().int().positive().default(5 * 1024 * 1024),
+  FLUSH_INTERVAL_MS: z.coerce.number().int().positive().default(1_000),
+  SNAPSHOT_EVERY_UPDATES: z.coerce.number().int().positive().default(200),
+  DOC_EVICT_MS: z.coerce.number().int().positive().default(60_000),
+  WS_HEARTBEAT_MS: z.coerce.number().int().positive().default(30_000),
+
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),

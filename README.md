@@ -4,7 +4,8 @@ Express + MongoDB (Atlas) + Yjs server for the Quill collaborative editor.
 The frontend in `../frontend` expects the API contract documented below.
 
 Stack: Node.js 24, Express 5, Mongoose 9, **JavaScript (CommonJS)**, `argon2`,
-`jsonwebtoken`, `zod`, `helmet`, `cors`, `express-rate-limit`, `pino`.
+`jsonwebtoken`, `zod`, `helmet`, `cors`, `express-rate-limit`, `pino`,
+`ws`, `yjs`, `y-protocols`, `lib0`.
 
 No build step: the app runs straight from `src/` with `node` / `node --watch`.
 
@@ -17,8 +18,9 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 | --- | --- |
 | **Auth** — register / login / logout / refresh / me / profile / password, JWT cookies, Argon2id | ✅ implemented |
 | **Documents** — create / rename / delete / list / search, members & roles | ✅ implemented |
+| **Realtime** — WebSocket upgrade auth, Yjs sync, awareness, read-only gate | ✅ implemented |
+| **Persistence** — update log, snapshots, eviction, shutdown flush | ✅ implemented |
 | Versions / export | ⏳ next |
-| WebSocket / Yjs sync + persistence | ⏳ later |
 
 ### What the auth layer does
 
@@ -53,6 +55,27 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 - Members: invite an existing account by email, change roles, remove people
   (or leave yourself). Only the owner can manage other members, and the owner
   role can never be changed or removed.
+
+### What the realtime layer does
+
+- Serves `/ws/<documentId>` (and `/ws?doc=<documentId>`) on the same HTTP server
+  as the REST API: `upgrade` → validate `Origin` → authenticate the cookie →
+  check `document_members` → load the in-memory `Y.Doc`.
+- Implements the standard `y-websocket` binary protocol: sync step 1/2, Yjs
+  updates and awareness (cursors/presence), so the browser provider works with
+  no custom client code.
+- Streams edits to every peer immediately; awareness messages are relayed but
+  never stored.
+- Enforces roles on the wire: `viewer`/`commenter` get sync data but their sync
+  step 2 and update frames are dropped. `editor`/`owner` have full access.
+- Removes awareness state on disconnect; a ping/pong heartbeat terminates dead
+  sockets so ghost presences do not stick around.
+- Buffers updates and flushes merged rows to `document_updates` after ~1 s.
+  Idle documents are flushed, compacted into `document_snapshots`, and evicted
+  after 60 s. Snapshot writing happens before covered updates are deleted, so a
+  crash can only duplicate (idempotently replay), never lose, operations.
+- `SIGINT`/`SIGTERM` closes sockets, flushes and snapshots open documents, then
+  disconnects Mongo. Deleting a document also drops its live realtime state.
 
 ## Folder structure
 
@@ -271,8 +294,8 @@ Both fields optional. `200` → `{ "doc": DocumentSummary }` (no members needed)
 
 #### `DELETE /api/docs/:id`
 
-Owner only. `204`. Deletes the document and its membership rows. Versions,
-Yjs updates and snapshots join this cascade when those layers land.
+Owner only. `204`. Deletes the document, its membership rows and its realtime
+state: `document_updates`, `document_snapshots` and any in-memory `Y.Doc`.
 
 ### Members
 
@@ -373,25 +396,29 @@ HTML wrapper for `html`.
 ## WebSocket / Yjs sync
 
 - URL: `wss://host/ws/:docId` — the frontend uses `ws(s)://…/ws` as the
-  provider base URL and y-websocket appends the document id.
-- Auth: cookies are sent on the upgrade request. Verify the access JWT and the
-  document membership **before** `handleUpgrade`. Reject with HTTP `401`/`403`.
-- On a terminal rejection after upgrade, close with code `4401` (auth),
-  `4403` (forbidden) or `4404` (not found). The frontend stops reconnecting on
-  `4400–4499`.
+  provider base URL and y-websocket appends the document id. `/ws?doc=<id>` is
+  also accepted.
+- Auth: cookies are sent on the upgrade request. The server reads the access
+  JWT (falling back to the refresh cookie) and checks document membership during
+  `upgrade`. The `Origin` header is validated against `CLIENT_ORIGIN`.
+- Rejections are sent **after** accepting the upgrade as a terminal close, so
+  the browser provider emits `closed` instead of retrying: `4400` (missing id),
+  `4401` (auth), `4403` (origin/forbidden), `4404` (not found), `1011` (unexpected
+  error). The frontend refreshes once on `4401` and stops reconnecting on any
+  `4400–4499` code.
 - Protocol: standard Yjs binary messages:
   - `0` sync (`syncProtocol`)
   - `1` awareness (`awarenessProtocol`)
-  - `3` query awareness
 - On connect: send sync step 1, then all awareness states. Relay updates to
   every other connection for the document.
-- Awareness is ephemeral; never persist it. Remove a client's state on close.
+- Awareness is ephemeral; never persist it. Remove a client's state on close;
+  a ping/pong heartbeat terminates dead sockets.
 - The shared fragment name is **`default`** (`ydoc.getXmlFragment('default')`).
 - Read-only enforcement: for `viewer` and `commenter` connections, ignore
   client sync writes (step 2 / update messages) while still serving sync steps.
-  Use `decoder.pos` to peek at the sub-message type.
-- `maxPayload`: 5 MB.
-- Close all sockets with `1001` on shutdown and flush documents first.
+  The role is captured at upgrade time.
+- `maxPayload`: `MAX_WS_PAYLOAD_BYTES` (default 5 MB).
+- Close all sockets with `1001` on shutdown, after flushing documents.
 
 ### Persistence model
 
