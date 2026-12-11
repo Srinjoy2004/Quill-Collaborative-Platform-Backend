@@ -69,41 +69,67 @@ docsRouter.delete(
   }),
 )
 
-/** GET /api/docs/:docId/members → 200 { members } */
+/** GET /api/docs/:docId/members → 200 { members, invites } */
 docsRouter.get(
   '/:docId/members',
   asyncHandler(async (req, res) => {
-    const members = await docsService.listMembers(req.auth.user.id, req.params.docId)
-    res.status(200).json({ members })
+    const access = await docsService.listMembers(req.auth.user.id, req.params.docId)
+    res.status(200).json(access)
   }),
 )
 
-/** POST /api/docs/:docId/members → 201 { members } — owner only */
+/** POST /api/docs/:docId/members → 201 { members, invites } — owner only */
 docsRouter.post(
   '/:docId/members',
   validateBody(inviteMemberSchema),
   asyncHandler(async (req, res) => {
-    const members = await docsService.inviteMember(
+    const access = await docsService.inviteMember(
       req.auth.user.id,
       req.params.docId,
       req.body,
     )
-    res.status(201).json({ members })
+    res.status(201).json(access)
   }),
 )
 
-/** PATCH /api/docs/:docId/members/:userId → 200 { members } — owner only */
+/** PATCH /api/docs/:docId/members/:userId → 200 { members, invites } — owner only */
 docsRouter.patch(
   '/:docId/members/:userId',
   validateBody(updateMemberRoleSchema),
   asyncHandler(async (req, res) => {
-    const members = await docsService.updateMemberRole(
+    const access = await docsService.updateMemberRole(
       req.auth.user.id,
       req.params.docId,
       req.params.userId,
       req.body.role,
     )
-    res.status(200).json({ members })
+    res.status(200).json(access)
+  }),
+)
+
+/** DELETE /api/docs/:docId/invites/:inviteId → 200 { members, invites } — owner only */
+docsRouter.delete(
+  '/:docId/invites/:inviteId',
+  asyncHandler(async (req, res) => {
+    const access = await docsService.revokeInvite(
+      req.auth.user.id,
+      req.params.docId,
+      req.params.inviteId,
+    )
+    res.status(200).json(access)
+  }),
+)
+
+/** POST /api/docs/:docId/invites/:inviteId/resend → 200 { members, invites } — owner only */
+docsRouter.post(
+  '/:docId/invites/:inviteId/resend',
+  asyncHandler(async (req, res) => {
+    const access = await docsService.resendInvite(
+      req.auth.user.id,
+      req.params.docId,
+      req.params.inviteId,
+    )
+    res.status(200).json(access)
   }),
 )
 

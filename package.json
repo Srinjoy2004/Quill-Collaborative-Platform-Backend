@@ -22,6 +22,7 @@
     "jsonwebtoken": "^9.0.3",
     "lib0": "^0.2.120",
     "mongoose": "^9.13.4",
+    "nodemailer": "^10.6.6",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "ws": "^8.23.2",

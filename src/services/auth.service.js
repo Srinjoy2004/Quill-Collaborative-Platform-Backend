@@ -11,6 +11,7 @@ const {
   refreshTokenExpiresAt,
 } = require('../auth/tokens')
 const { toPublicUser } = require('../serializers/user')
+const { acceptPendingInvites } = require('./invites.service')
 
 /**
  * Hashing a dummy password when the account does not exist keeps login timing
@@ -67,6 +68,9 @@ async function register(input, context) {
       email: input.email.toLowerCase(),
       passwordHash,
     })
+
+    // Pending document invitations are claimed as soon as the account exists.
+    await acceptPendingInvites(user._id, user.email)
     return await issueTokens(user, context)
   } catch (error) {
     if (isDuplicateKeyError(error)) {
@@ -94,6 +98,9 @@ async function login(input, context) {
     throw new ApiError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS')
   }
 
+  // Covers invitations created between sign-up and the first login (for
+  // example after a database restore) at no real cost.
+  await acceptPendingInvites(user._id, user.email)
   return issueTokens(user, context)
 }
 

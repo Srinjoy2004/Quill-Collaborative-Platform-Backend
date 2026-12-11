@@ -44,4 +44,25 @@ function toMember(member) {
   }
 }
 
-module.exports = { toDocumentSummary, toMember }
+/**
+ * @param {{ _id: unknown, email: string, role: string, createdAt: Date,
+ *           invitedBy?: { _id: unknown, name: string } | unknown }} invite
+ */
+function toInvite(invite) {
+  const inviter =
+    invite.invitedBy && typeof invite.invitedBy === 'object' && invite.invitedBy.name
+      ? invite.invitedBy
+      : null
+
+  return {
+    id: String(invite._id),
+    email: invite.email,
+    role: invite.role,
+    invitedBy: inviter ? { id: String(inviter._id), name: inviter.name } : null,
+    emailStatus: invite.emailStatus ?? 'pending',
+    emailSentAt: invite.emailSentAt ? toIsoString(invite.emailSentAt) : null,
+    createdAt: toIsoString(invite.createdAt),
+  }
+}
+
+module.exports = { toDocumentSummary, toInvite, toMember }

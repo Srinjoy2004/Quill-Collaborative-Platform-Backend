@@ -342,7 +342,7 @@ paths:
     delete:
       tags: [Documents]
       summary: Delete a document
-      description: Owner only. Also removes the document's membership rows.
+      description: Owner only. Also removes membership rows, pending invitations and realtime state.
       operationId: deleteDocument
       security:
         - accessCookie: []
@@ -362,17 +362,17 @@ paths:
     get:
       tags: [Documents]
       summary: List document members
-      description: Any member can read the list.
+      description: Any member can read the member list. Pending invitations are only included for the owner.
       operationId: listMembers
       security:
         - accessCookie: []
       responses:
         '200':
-          description: Members in join order
+          description: Members in join order, plus pending invitations for the owner
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MembersResponse'
+                $ref: '#/components/schemas/DocumentAccessResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -383,9 +383,11 @@ paths:
       tags: [Documents]
       summary: Invite a member by email
       description: |
-        Owner only. The invited person must already have an account
-        (`404 INVITEE_NOT_FOUND` otherwise). `409 ALREADY_A_MEMBER` if they
-        already have access.
+        Owner only. If the email belongs to an existing account the membership
+        is created immediately; otherwise a pending invitation is stored and
+        claimed automatically when that email registers or signs in.
+        `409 ALREADY_A_MEMBER` if they already have access and
+        `409 ALREADY_INVITED` if the email is already pending.
       operationId: inviteMember
       security:
         - accessCookie: []
@@ -400,17 +402,15 @@ paths:
               role: editor
       responses:
         '201':
-          description: Updated member list
+          description: Updated access lists
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MembersResponse'
+                $ref: '#/components/schemas/DocumentAccessResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/InsufficientRole'
-        '404':
-          $ref: '#/components/responses/InviteeNotFound'
         '409':
           $ref: '#/components/responses/AlreadyMember'
         '422':
@@ -437,11 +437,11 @@ paths:
               role: viewer
       responses:
         '200':
-          description: Updated member list
+          description: Updated access lists
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MembersResponse'
+                $ref: '#/components/schemas/DocumentAccessResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -473,6 +473,59 @@ paths:
         '409':
           $ref: '#/components/responses/CannotRemoveOwner'
 
+  /docs/{docId}/invites/{inviteId}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/InviteId'
+    delete:
+      tags: [Documents]
+      summary: Revoke a pending invitation
+      description: Owner only. Removes an invitation that has not been claimed yet.
+      operationId: revokeInvite
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Updated access lists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentAccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/InviteNotFound'
+
+  /docs/{docId}/invites/{inviteId}/resend:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/InviteId'
+    post:
+      tags: [Documents]
+      summary: Resend a pending invitation email
+      description: |
+        Owner only. Sends the invitation email again, waits for the result and
+        returns the refreshed access lists with the invite's `emailStatus` set
+        to `sent` or `failed`.
+      operationId: resendInvite
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Updated access lists, including delivery status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentAccessResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/InviteNotFound'
+
 components:
   securitySchemes:
     accessCookie:
@@ -499,6 +552,13 @@ components:
       in: path
       required: true
       description: Member user id
+      schema:
+        type: string
+    InviteId:
+      name: inviteId
+      in: path
+      required: true
+      description: Pending invitation id
       schema:
         type: string
 
@@ -668,6 +728,38 @@ components:
           type: [string, 'null']
           format: uri
 
+    Invite:
+      type: object
+      required: [id, email, role, invitedBy, emailStatus, emailSentAt, createdAt]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+        invitedBy:
+          anyOf:
+            - type: object
+              required: [id, name]
+              properties:
+                id:
+                  type: string
+                name:
+                  type: string
+            - type: 'null'
+        emailStatus:
+          type: string
+          enum: [pending, sent, failed]
+          description: Delivery state of the invitation email
+        emailSentAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
     DocumentListResponse:
       type: object
       required: [docs]
@@ -692,21 +784,31 @@ components:
           allOf:
             - $ref: '#/components/schemas/DocumentSummary'
             - type: object
-              required: [members]
+              required: [members, invites]
               properties:
                 members:
                   type: array
                   items:
                     $ref: '#/components/schemas/Member'
+                invites:
+                  type: array
+                  description: Only populated for the document owner
+                  items:
+                    $ref: '#/components/schemas/Invite'
 
-    MembersResponse:
+    DocumentAccessResponse:
       type: object
-      required: [members]
+      required: [members, invites]
       properties:
         members:
           type: array
           items:
             $ref: '#/components/schemas/Member'
+        invites:
+          type: array
+          description: Only populated for the document owner
+          items:
+            $ref: '#/components/schemas/Invite'
 
     CreateDocumentInput:
       type: object
@@ -900,26 +1002,33 @@ components:
             error:
               message: Member not found.
               code: MEMBER_NOT_FOUND
-    InviteeNotFound:
-      description: No account exists with that email address
+    InviteNotFound:
+      description: No such pending invitation on the document
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             error:
-              message: No account with that email exists yet. Ask them to sign up first.
-              code: INVITEE_NOT_FOUND
+              message: Invitation not found.
+              code: INVITE_NOT_FOUND
     AlreadyMember:
-      description: The person already has access to the document
+      description: The email already has access, or a pending invitation already exists
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-          example:
-            error:
-              message: That person already has access to this document.
-              code: ALREADY_A_MEMBER
+          examples:
+            member:
+              value:
+                error:
+                  message: That person already has access to this document.
+                  code: ALREADY_A_MEMBER
+            invited:
+              value:
+                error:
+                  message: That email has already been invited to this document.
+                  code: ALREADY_INVITED
     OwnerRoleImmutable:
       description: The owner role cannot be changed
       content:

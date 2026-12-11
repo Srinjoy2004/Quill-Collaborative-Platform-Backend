@@ -95,10 +95,11 @@ Every error has the same shape:
 | `NOT_FOUND` | 404 | Unknown route |
 | `DOCUMENT_NOT_FOUND` | 404 | Missing or malformed document id |
 | `MEMBER_NOT_FOUND` | 404 | No such member on the document |
-| `INVITEE_NOT_FOUND` | 404 | No account with the invited email |
+| `INVITE_NOT_FOUND` | 404 | No such pending invitation |
 | `DOCUMENT_FORBIDDEN` | 403 | Authenticated but not a member |
 | `INSUFFICIENT_ROLE` | 403 | Role too low for the action |
 | `ALREADY_A_MEMBER` | 409 | The person already has access |
+| `ALREADY_INVITED` | 409 | A pending invitation already exists for that email |
 | `OWNER_ROLE_IMMUTABLE` | 409 | The owner role cannot be changed |
 | `CANNOT_REMOVE_OWNER` | 409 | The owner cannot be removed |
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
@@ -397,6 +398,20 @@ with access. Roles are ranked `viewer < commenter < editor < owner`.
 }
 ```
 
+**Invite** (pending, only returned to the owner)
+
+```json
+{
+  "id": "6660a1b2c3d4e5f60718293a",
+  "email": "future@example.com",
+  "role": "editor",
+  "invitedBy": { "id": "665e1c2ab7d4e93f0c9a0001", "name": "Ada Lovelace" },
+  "emailStatus": "sent",
+  "emailSentAt": "2026-12-11T09:00:03.000Z",
+  "createdAt": "2026-12-11T09:00:00.000Z"
+}
+```
+
 ---
 
 ### `GET /docs?q=<search>`
@@ -512,13 +527,14 @@ curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/665f1c2ab7d4e93f
 
 Any member.
 
-**200** → `{ "members": [ Member, ... ] }`, in join order.
+**200** → `{ "members": [ Member, ... ], "invites": [ Invite, ... ] }`, in join
+order. `invites` is only populated for the owner.
 
 ---
 
 ### `POST /docs/:id/members`
 
-Owner only. Invites an **existing account** by email.
+Owner only. Invites by email.
 
 **Request**
 
@@ -528,10 +544,18 @@ Owner only. Invites an **existing account** by email.
 
 `role` is one of `editor`, `commenter`, `viewer` (`owner` is not assignable).
 
-**201** → `{ "members": [ ...updated list... ] }`
+If the email already belongs to an account, access is granted immediately and a
+notification email is sent. Otherwise a **pending invitation** is stored and
+claimed automatically when that email registers or next signs in.
 
-**403** `INSUFFICIENT_ROLE` · **404** `INVITEE_NOT_FOUND` (no such account) ·
-**409** `ALREADY_A_MEMBER` · **422** `VALIDATION_ERROR`
+The email is sent in the background (Nodemailer when `SMTP_HOST` is configured,
+otherwise printed to the backend log). For pending invitations its delivery
+status is recorded on the invite row.
+
+**201** → `{ "members": [ ...updated list... ], "invites": [ ...pending... ] }`
+
+**403** `INSUFFICIENT_ROLE` · **409** `ALREADY_A_MEMBER` (has access) ·
+**409** `ALREADY_INVITED` (email already pending) · **422** `VALIDATION_ERROR`
 
 ```bash
 curl -b cookies.txt -X POST http://localhost:4000/api/docs/665f.../members \
@@ -539,8 +563,9 @@ curl -b cookies.txt -X POST http://localhost:4000/api/docs/665f.../members \
   -d '{"email":"grace@example.com","role":"editor"}'
 ```
 
-> Email invitations that work before sign-up are a future feature; for now the
-> person must already have an account.
+> No real email is required in development: with `SMTP_HOST` empty the message
+> is written to the server log. The invitation is always matched by address, so
+> it works even if the email never arrives or is ignored.
 
 ---
 
@@ -554,7 +579,7 @@ Owner only.
 { "role": "viewer" }
 ```
 
-**200** → `{ "members": [ ...updated list... ] }`
+**200** → `{ "members": [ ...updated list... ], "invites": [ ... ] }`
 
 **403** `INSUFFICIENT_ROLE` · **404** `MEMBER_NOT_FOUND` ·
 **409** `OWNER_ROLE_IMMUTABLE` (the owner's role can't change) ·
@@ -574,6 +599,27 @@ owner can never be removed.
 
 ---
 
+### `DELETE /docs/:id/invites/:inviteId`
+
+Owner only. Revokes a pending invitation that has not been claimed.
+
+**200** → `{ "members": [ ... ], "invites": [ ...remaining... ] }`
+
+**403** `INSUFFICIENT_ROLE` · **404** `INVITE_NOT_FOUND`
+
+---
+
+### `POST /docs/:id/invites/:inviteId/resend`
+
+Owner only. Sends the pending invitation email again and waits for the result.
+
+**200** → `{ "members": [ ... ], "invites": [ ... ] }`; the invite's
+`emailStatus` is now `sent` or `failed`.
+
+**403** `INSUFFICIENT_ROLE` · **404** `INVITE_NOT_FOUND`
+
+---
+
 ### Documents example flow
 
 ```bash
@@ -588,7 +634,7 @@ curl -s -b cookies.txt "http://localhost:4000/api/docs?q=product"
 curl -s -b cookies.txt -X PATCH http://localhost:4000/api/docs/<id> \
   -H "Content-Type: application/json" -d '{"title":"Product spec v2"}'
 
-# 4. Invite a teammate (must already have an account)
+# 4. Invite a teammate by email (pending until they sign up)
 curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/members \
   -H "Content-Type: application/json" \
   -d '{"email":"grace@example.com","role":"editor"}'
@@ -713,9 +759,11 @@ Invoke-RestMethod -Uri http://localhost:4000/api/auth/me -WebSession $session
 | `requireAuth` + silent renewal | `src/auth/middleware.js` |
 | Document routes | `src/routes/docs.routes.js` |
 | Document business logic + roles | `src/services/docs.service.js` |
+| Pending invitations | `src/services/invites.service.js` |
+| Invitation email | `src/mail/mailer.js` |
 | Document serializers | `src/serializers/document.js` |
 | Validation schemas | `src/validators/auth.schemas.js`, `src/validators/docs.schemas.js` |
-| Models | `src/models/User.js`, `Session.js`, `Document.js`, `DocumentMember.js`, `DocumentUpdate.js`, `DocumentSnapshot.js` |
+| Models | `src/models/User.js`, `Session.js`, `Document.js`, `DocumentMember.js`, `DocumentInvite.js`, `DocumentUpdate.js`, `DocumentSnapshot.js` |
 | WebSocket upgrade + auth | `src/realtime/server.js` |
 | In-memory docs + broadcast | `src/realtime/docManager.js` |
 | Sync / awareness frames | `src/realtime/protocol.js` |

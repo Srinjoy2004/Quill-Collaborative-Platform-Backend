@@ -5,7 +5,7 @@ The frontend in `../frontend` expects the API contract documented below.
 
 Stack: Node.js 24, Express 5, Mongoose 9, **JavaScript (CommonJS)**, `argon2`,
 `jsonwebtoken`, `zod`, `helmet`, `cors`, `express-rate-limit`, `pino`,
-`ws`, `yjs`, `y-protocols`, `lib0`.
+`ws`, `yjs`, `y-protocols`, `lib0`, `nodemailer`.
 
 No build step: the app runs straight from `src/` with `node` / `node --watch`.
 
@@ -18,6 +18,7 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 | --- | --- |
 | **Auth** — register / login / logout / refresh / me / profile / password, JWT cookies, Argon2id | ✅ implemented |
 | **Documents** — create / rename / delete / list / search, members & roles | ✅ implemented |
+| **Invitations** — pending email invites, SMTP delivery with console fallback, resend | ✅ implemented |
 | **Realtime** — WebSocket upgrade auth, Yjs sync, awareness, read-only gate | ✅ implemented |
 | **Persistence** — update log, snapshots, eviction, shutdown flush | ✅ implemented |
 | Versions / export | ⏳ next |
@@ -89,7 +90,8 @@ src/
 │  ├─ User.js               # name, email (unique), passwordHash (select: false), avatarUrl
 │  ├─ Session.js            # hashed refresh tokens + TTL index
 │  ├─ Document.js           # title, ownerId, previewText + timestamps
-│  └─ DocumentMember.js     # docId + userId unique, role enum
+│  ├─ DocumentMember.js     # docId + userId unique, role enum
+│  └─ DocumentInvite.js     # pending invite: docId + email unique, role enum
 ├─ auth/
 │  ├─ password.js           # Argon2id hash / verify
 │  ├─ jwt.js                # sign / verify access tokens
@@ -98,14 +100,17 @@ src/
 │  └─ middleware.js         # requireAuth (+ silent renewal)
 ├─ services/
 │  ├─ auth.service.js       # register, login, refresh, findValidSession, logout
-│  └─ docs.service.js       # documents CRUD, search, members, role checks
+│  ├─ docs.service.js       # documents CRUD, search, members, role checks
+│  └─ invites.service.js    # claim pending invitations on register / login
 ├─ serializers/
 │  ├─ user.js               # PublicUser: { id, name, email, avatarUrl }
-│  └─ document.js           # DocumentSummary + Member
+│  └─ document.js           # DocumentSummary + Member + Invite
 ├─ validators/
 │  ├─ auth.schemas.js
 │  └─ docs.schemas.js
 ├─ middleware/              # validateBody, errorHandler, notFound, rateLimit
+├─ mail/
+│  └─ mailer.js             # SMTP via nodemailer, console fallback, invite template
 ├─ routes/                  # auth.routes.js, docs.routes.js, index.js
 └─ utils/                   # logger (pino), ApiError, asyncHandler
 
@@ -152,6 +157,15 @@ REFRESH_TOKEN_TTL_DAYS=7
 CLIENT_ORIGIN=http://localhost:5173
 # COOKIE_DOMAIN=localhost
 LOG_LEVEL=info
+
+# Email — optional; printed to the log when SMTP_HOST is empty
+# SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURE=false
+# SMTP_USER=
+# SMTP_PASS=
+MAIL_FROM=Quill <no-reply@quill.local>
+APP_URL=http://localhost:5173
 ```
 
 ### Scripts
@@ -294,14 +308,16 @@ Both fields optional. `200` → `{ "doc": DocumentSummary }` (no members needed)
 
 #### `DELETE /api/docs/:id`
 
-Owner only. `204`. Deletes the document, its membership rows and its realtime
-state: `document_updates`, `document_snapshots` and any in-memory `Y.Doc`.
+Owner only. `204`. Deletes the document, its membership rows, pending
+invitations and its realtime state: `document_updates`, `document_snapshots`
+and any in-memory `Y.Doc`.
 
 ### Members
 
 #### `GET /api/docs/:id/members`
 
-Any member. `200` → `{ "members": [ Member, ... ] }`.
+Any member. `200` → `{ "members": [ Member, ... ], "invites": [ Invite, ... ] }`.
+`invites` is only populated for the owner.
 
 #### `POST /api/docs/:id/members`
 
@@ -311,19 +327,36 @@ Owner only.
 { "email": "grace@example.com", "role": "editor" }
 ```
 
-Roles: `editor` | `commenter` | `viewer`. `201` → `{ "members": [ ... ] }`
-(the full updated list). `404` if no user with that email exists in the MVP
-(pending email invitations are a future feature), `409` if already a member.
+Roles: `editor` | `commenter` | `viewer`. If the email belongs to an existing
+account the membership is created immediately and a notification email is sent;
+otherwise a **pending invite** is stored, emailed, and claimed automatically
+when that email registers or signs in. `201` → `{ "members": [ ... ], "invites": [ ... ] }`.
+`409 ALREADY_A_MEMBER` if they already have access, `409 ALREADY_INVITED` if the
+email is already pending.
+
+Emails are sent after the response, with Nodemailer when `SMTP_HOST` is set and
+to the backend log otherwise. For pending invites the delivery status
+(`pending` / `sent` / `failed`) is stored on the invite and returned to the owner.
 
 #### `PATCH /api/docs/:id/members/:userId`
 
-Owner only. `{ "role": "viewer" }` → `{ "members": [ ... ] }`.
+Owner only. `{ "role": "viewer" }` → `{ "members": [ ... ], "invites": [ ... ] }`.
 The owner cannot demote themselves.
 
 #### `DELETE /api/docs/:id/members/:userId`
 
 Owner only (or the member removing themselves). `204`. The owner cannot be
 removed.
+
+#### `DELETE /api/docs/:id/invites/:inviteId`
+
+Owner only. Revokes a pending invitation. `200` →
+`{ "members": [ ... ], "invites": [ ... ] }`.
+
+#### `POST /api/docs/:id/invites/:inviteId/resend`
+
+Owner only. Sends the invitation email again and waits for the result. `200` →
+the access lists, where the invite's `emailStatus` is `sent` or `failed`.
 
 ### Versions
 
@@ -425,6 +458,8 @@ HTML wrapper for `html`.
 ```
 documents            { _id, title, ownerId, previewText, createdAt, updatedAt }
 document_members     { docId, userId, role, createdAt }
+document_invites     { docId, email, role, invitedBy, createdAt,
+                       emailStatus, emailSentAt, emailAttempts, emailError }
 document_updates     { docId, seq, update: BinData, createdAt }
 document_snapshots   { docId, seq, state: BinData, createdAt }
 versions             { docId, name, state, seq, previewHtml, previewText,
@@ -437,6 +472,7 @@ Indexes:
 ```js
 users:             { email: 1 } unique
 document_members:  { docId: 1, userId: 1 } unique, { userId: 1 }
+document_invites:  { docId: 1, email: 1 } unique, { email: 1 }
 document_updates:  { docId: 1, seq: 1 } unique
 document_snapshots:{ docId: 1, seq: -1 }
 documents:         { ownerId: 1 }, text index { title, previewText }

@@ -33,6 +33,23 @@ const envSchema = z.object({
   COOKIE_DOMAIN: z.string().trim().optional(),
 
   // -------------------------------------------------------------------------
+  // Email (optional — falls back to the console when SMTP_HOST is empty)
+  // -------------------------------------------------------------------------
+  SMTP_HOST: z.string().trim().optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(587),
+  SMTP_SECURE: z.preprocess(
+    (value) =>
+      typeof value === 'string'
+        ? ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase())
+        : value,
+    z.boolean().default(false),
+  ),
+  SMTP_USER: z.string().trim().optional(),
+  SMTP_PASS: z.string().optional(),
+  MAIL_FROM: z.string().trim().default('Quill <no-reply@quill.local>'),
+  APP_URL: z.string().trim().default('http://localhost:5173'),
+
+  // -------------------------------------------------------------------------
   // Realtime (Yjs over WebSocket)
   // -------------------------------------------------------------------------
   MAX_WS_PAYLOAD_BYTES: z.coerce.number().int().positive().default(5 * 1024 * 1024),

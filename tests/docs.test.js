@@ -8,6 +8,7 @@ process.env.REFRESH_TOKEN_SECRET = 'test-refresh-token-secret-0123456789abcdef'
 process.env.ACCESS_TOKEN_TTL_MINUTES = '15'
 process.env.REFRESH_TOKEN_TTL_DAYS = '7'
 process.env.CLIENT_ORIGIN = 'http://localhost:5173'
+process.env.SMTP_HOST = ''
 process.env.LOG_LEVEL = 'silent'
 
 const { after, before, beforeEach, describe, it } = require('node:test')
@@ -20,6 +21,7 @@ const { createApp } = require('../src/app')
 const { User } = require('../src/models/User')
 const { Session } = require('../src/models/Session')
 const { Document } = require('../src/models/Document')
+const { DocumentInvite } = require('../src/models/DocumentInvite')
 const { DocumentMember } = require('../src/models/DocumentMember')
 
 let mongo
@@ -86,6 +88,32 @@ async function addMember(owner, docId, email, role) {
   return response.body.members
 }
 
+async function invite(owner, docId, email, role) {
+  const response = await request(app)
+    .post(`/api/docs/${docId}/members`)
+    .set('Cookie', owner.cookies)
+    .send({ email, role })
+
+  assert.equal(response.status, 201, JSON.stringify(response.body))
+  return response.body
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitFor(predicate, { timeout = 4000, interval = 25 } = {}) {
+  const deadline = Date.now() + timeout
+
+  while (Date.now() < deadline) {
+    const value = await predicate()
+    if (value) return value
+    await delay(interval)
+  }
+
+  throw new Error('Timed out waiting for condition')
+}
+
 before(async () => {
   mongo = await MongoMemoryServer.create()
   await mongoose.connect(mongo.getUri('quill-docs-test'))
@@ -95,6 +123,7 @@ before(async () => {
   await Session.init()
   await Document.init()
   await DocumentMember.init()
+  await DocumentInvite.init()
 
   app = createApp()
 })
@@ -110,6 +139,7 @@ beforeEach(async () => {
     Session.deleteMany({}),
     Document.deleteMany({}),
     DocumentMember.deleteMany({}),
+    DocumentInvite.deleteMany({}),
   ])
 })
 
@@ -426,17 +456,222 @@ describe('members', () => {
     assert.equal(invited.userId, members.find((m) => m.role === 'editor').userId)
   })
 
-  it('returns 404 for an email with no account', async () => {
+  it('creates a pending invitation for an email with no account', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+
+    const access = await invite(owner, doc.id, 'Future@Example.com', 'editor')
+
+    assert.equal(access.members.length, 1)
+    assert.equal(access.invites.length, 1)
+    assert.equal(access.invites[0].email, 'future@example.com')
+    assert.equal(access.invites[0].role, 'editor')
+    assert.equal(access.invites[0].invitedBy.id, owner.user.id)
+    assert.equal(access.invites[0].invitedBy.name, 'Ada Lovelace')
+    assert.equal(typeof access.invites[0].id, 'string')
+
+    assert.equal(await DocumentMember.countDocuments({ docId: doc.id }), 1)
+    assert.equal(await DocumentInvite.countDocuments({ docId: doc.id }), 1)
+  })
+
+  it('marks the invitation email as sent through the console transport', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+    await invite(owner, doc.id, 'future@example.com', 'editor')
+
+    const stored = await waitFor(async () => {
+      const row = await DocumentInvite.findOne({ docId: doc.id })
+      return row?.emailStatus === 'sent' ? row : null
+    })
+
+    assert.equal(stored.emailStatus, 'sent')
+    assert.equal(stored.emailAttempts, 1)
+    assert.ok(stored.emailSentAt instanceof Date)
+  })
+
+  it('lets the owner resend an invitation email', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+    const access = await invite(owner, doc.id, 'future@example.com', 'editor')
+    const inviteId = access.invites[0].id
+
+    await waitFor(async () => {
+      const row = await DocumentInvite.findById(inviteId)
+      return row?.emailStatus === 'sent'
+    })
+
+    const response = await request(app)
+      .post(`/api/docs/${doc.id}/invites/${inviteId}/resend`)
+      .set('Cookie', owner.cookies)
+
+    assert.equal(response.status, 200, JSON.stringify(response.body))
+    const resent = response.body.invites.find((row) => row.id === inviteId)
+    assert.equal(resent.emailStatus, 'sent')
+    assert.ok(resent.emailSentAt)
+    assert.equal(
+      await DocumentInvite.countDocuments({ docId: doc.id, emailAttempts: 2 }),
+      1,
+    )
+  })
+
+  it('refuses resends from non-owners', async () => {
+    const owner = await register(OWNER)
+    const viewer = await register(VIEWER)
+    const doc = await createDocument(owner)
+    await addMember(owner, doc.id, VIEWER.email, 'viewer')
+    const access = await invite(owner, doc.id, 'future@example.com', 'editor')
+
+    const response = await request(app)
+      .post(`/api/docs/${doc.id}/invites/${access.invites[0].id}/resend`)
+      .set('Cookie', viewer.cookies)
+
+    assert.equal(response.status, 403)
+    assert.equal(response.body.error.code, 'INSUFFICIENT_ROLE')
+  })
+
+  it('returns 404 when resending an invitation that does not exist', async () => {
     const owner = await register(OWNER)
     const doc = await createDocument(owner)
 
     const response = await request(app)
-      .post(`/api/docs/${doc.id}/members`)
+      .post(
+        `/api/docs/${doc.id}/invites/${new mongoose.Types.ObjectId().toString()}/resend`,
+      )
       .set('Cookie', owner.cookies)
-      .send({ email: 'nobody@example.com', role: 'editor' })
 
     assert.equal(response.status, 404)
-    assert.equal(response.body.error.code, 'INVITEE_NOT_FOUND')
+    assert.equal(response.body.error.code, 'INVITE_NOT_FOUND')
+  })
+
+  it('accepts pending invitations when the invited email registers', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner, 'Shared after signup')
+
+    await invite(owner, doc.id, EDITOR.email, 'commenter')
+    assert.equal(await DocumentMember.countDocuments({ docId: doc.id }), 1)
+
+    const editor = await register(EDITOR)
+
+    assert.equal(await DocumentInvite.countDocuments({ docId: doc.id }), 0)
+
+    const list = await request(app).get('/api/docs').set('Cookie', editor.cookies)
+    assert.equal(list.status, 200)
+    assert.equal(list.body.docs.length, 1)
+    assert.equal(list.body.docs[0].id, doc.id)
+    assert.equal(list.body.docs[0].role, 'commenter')
+
+    const access = await request(app)
+      .get(`/api/docs/${doc.id}`)
+      .set('Cookie', editor.cookies)
+    assert.equal(access.status, 200)
+  })
+
+  it('claims a pending invitation on login when the account already exists', async () => {
+    const owner = await register(OWNER)
+    const editor = await register(EDITOR)
+    const doc = await createDocument(owner, 'Invited while signed up')
+
+    // Simulate an invitation written after the account was created (for
+    // example after a restore), which the normal invite endpoint would have
+    // turned into a membership immediately.
+    await DocumentInvite.create({
+      docId: doc.id,
+      email: EDITOR.email,
+      role: 'viewer',
+      invitedBy: owner.user.id,
+    })
+
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: EDITOR.email, password: EDITOR.password })
+
+    assert.equal(login.status, 200, JSON.stringify(login.body))
+
+    const access = await request(app)
+      .get(`/api/docs/${doc.id}`)
+      .set('Cookie', cookiesFrom(login))
+
+    assert.equal(access.status, 200)
+    assert.equal(access.body.doc.role, 'viewer')
+    assert.equal(await DocumentInvite.countDocuments({ docId: doc.id }), 0)
+  })
+
+  it('rejects a duplicate pending invitation with 409', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+    await invite(owner, doc.id, 'future@example.com', 'editor')
+
+    const response = await request(app)
+      .post(`/api/docs/${doc.id}/members`)
+      .set('Cookie', owner.cookies)
+      .send({ email: 'FUTURE@example.com', role: 'viewer' })
+
+    assert.equal(response.status, 409)
+    assert.equal(response.body.error.code, 'ALREADY_INVITED')
+  })
+
+  it('lets the owner revoke a pending invitation', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+    const access = await invite(owner, doc.id, 'future@example.com', 'editor')
+    const inviteId = access.invites[0].id
+
+    const response = await request(app)
+      .delete(`/api/docs/${doc.id}/invites/${inviteId}`)
+      .set('Cookie', owner.cookies)
+
+    assert.equal(response.status, 200)
+    assert.equal(response.body.invites.length, 0)
+    assert.equal(await DocumentInvite.countDocuments({ docId: doc.id }), 0)
+  })
+
+  it('hides pending invitations from non-owners and forbids revoking them', async () => {
+    const owner = await register(OWNER)
+    const viewer = await register(VIEWER)
+    const doc = await createDocument(owner)
+    await addMember(owner, doc.id, VIEWER.email, 'viewer')
+    const access = await invite(owner, doc.id, 'future@example.com', 'editor')
+    const inviteId = access.invites[0].id
+
+    const list = await request(app)
+      .get(`/api/docs/${doc.id}/members`)
+      .set('Cookie', viewer.cookies)
+    assert.equal(list.status, 200)
+    assert.equal(list.body.members.length, 2)
+    assert.deepEqual(list.body.invites, [])
+
+    const revoke = await request(app)
+      .delete(`/api/docs/${doc.id}/invites/${inviteId}`)
+      .set('Cookie', viewer.cookies)
+    assert.equal(revoke.status, 403)
+    assert.equal(revoke.body.error.code, 'INSUFFICIENT_ROLE')
+  })
+
+  it('returns 404 when revoking an invitation that does not exist', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+
+    const response = await request(app)
+      .delete(
+        `/api/docs/${doc.id}/invites/${new mongoose.Types.ObjectId().toString()}`,
+      )
+      .set('Cookie', owner.cookies)
+
+    assert.equal(response.status, 404)
+    assert.equal(response.body.error.code, 'INVITE_NOT_FOUND')
+  })
+
+  it('removes pending invitations when the document is deleted', async () => {
+    const owner = await register(OWNER)
+    const doc = await createDocument(owner)
+    await invite(owner, doc.id, 'future@example.com', 'editor')
+
+    const response = await request(app)
+      .delete(`/api/docs/${doc.id}`)
+      .set('Cookie', owner.cookies)
+
+    assert.equal(response.status, 204)
+    assert.equal(await DocumentInvite.countDocuments({ docId: doc.id }), 0)
   })
 
   it('returns 409 when the person already has access', async () => {
