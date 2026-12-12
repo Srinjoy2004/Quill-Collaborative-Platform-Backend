@@ -8,6 +8,7 @@ const { DocumentMember } = require('../models/DocumentMember')
 const { DocumentSnapshot } = require('../models/DocumentSnapshot')
 const { DocumentUpdate } = require('../models/DocumentUpdate')
 const { User } = require('../models/User')
+const { Version } = require('../models/Version')
 const { discardDocument } = require('../realtime/docManager')
 const { env } = require('../config/env')
 const mailer = require('../mail/mailer')
@@ -272,6 +273,7 @@ async function deleteDocument(userId, docId) {
     DocumentInvite.deleteMany({ docId: doc._id }),
     DocumentUpdate.deleteMany({ docId: doc._id }),
     DocumentSnapshot.deleteMany({ docId: doc._id }),
+    Version.deleteMany({ docId: doc._id }),
     Document.deleteOne({ _id: doc._id }),
   ])
 }
@@ -455,6 +457,7 @@ async function removeMember(requesterId, docId, memberUserId) {
 
 module.exports = {
   ROLE_RANK,
+  requireDocument,
   listDocuments,
   createDocument,
   getDocument,

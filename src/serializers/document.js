@@ -65,4 +65,47 @@ function toInvite(invite) {
   }
 }
 
-module.exports = { toDocumentSummary, toInvite, toMember }
+function versionAuthor(version) {
+  const author = version.createdBy
+
+  if (author && typeof author === 'object' && author.name) {
+    return { id: String(author._id), name: author.name }
+  }
+
+  return { id: author ? String(author) : '', name: 'Unknown' }
+}
+
+/**
+ * History-list shape (`VersionSummary`): no document content.
+ *
+ * @param {{ _id: unknown, name: string, previewText?: string | null,
+ *           createdAt: Date, createdBy: unknown }} version
+ */
+function toVersionSummary(version) {
+  return {
+    id: String(version._id),
+    name: version.name,
+    createdAt: toIsoString(version.createdAt),
+    createdBy: versionAuthor(version),
+    previewText: version.previewText ? version.previewText : null,
+  }
+}
+
+/**
+ * Full shape (`VersionDetail`) including the restorable content.
+ */
+function toVersionDetail(version) {
+  return {
+    ...toVersionSummary(version),
+    previewHtml: version.previewHtml ? version.previewHtml : null,
+    contentJSON: version.contentJSON ?? null,
+  }
+}
+
+module.exports = {
+  toDocumentSummary,
+  toInvite,
+  toMember,
+  toVersionSummary,
+  toVersionDetail,
+}

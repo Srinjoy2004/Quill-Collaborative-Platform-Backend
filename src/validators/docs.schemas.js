@@ -44,10 +44,35 @@ const updateMemberRoleSchema = z.object({
   role: z.enum(ASSIGNABLE_ROLES),
 })
 
+const createVersionSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Version name is required.')
+      .max(120, 'Version name must be at most 120 characters long.'),
+    previewHtml: z
+      .string()
+      .max(500_000, 'Preview HTML is too large.')
+      .optional(),
+    previewText: z
+      .string()
+      .max(2000, 'Preview text must be at most 2000 characters long.')
+      .optional(),
+    contentJSON: z.unknown().optional(),
+  })
+  .refine(
+    (value) =>
+      (value.previewHtml !== undefined && value.previewHtml !== null) ||
+      (value.contentJSON !== undefined && value.contentJSON !== null),
+    { message: 'A version needs either previewHtml or contentJSON.' },
+  )
+
 module.exports = {
   ASSIGNABLE_ROLES,
   createDocumentSchema,
   updateDocumentSchema,
   inviteMemberSchema,
   updateMemberRoleSchema,
+  createVersionSchema,
 }

@@ -526,6 +526,159 @@ paths:
         '404':
           $ref: '#/components/responses/InviteNotFound'
 
+  /docs/{docId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    get:
+      tags: [Versions]
+      summary: List named versions
+      description: |
+        Any member. Newest first, capped at 200 rows. Returns summaries without
+        document content; fetch a single version for preview.
+      operationId: listVersions
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Version summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions]
+                properties:
+                  versions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VersionSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/DocumentForbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+    post:
+      tags: [Versions]
+      summary: Save the current content as a named version
+      description: Editors and owners only. At least one of `previewHtml` or `contentJSON` is required.
+      operationId: createVersion
+      security:
+        - accessCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVersionInput'
+            example:
+              name: Before the rewrite
+              previewHtml: <p>Snapshot body</p>
+              previewText: Snapshot body
+              contentJSON:
+                type: doc
+                content: []
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version:
+                    $ref: '#/components/schemas/VersionSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '409':
+          $ref: '#/components/responses/VersionLimitReached'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /docs/{docId}/versions/{versionId}:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/VersionId'
+    get:
+      tags: [Versions]
+      summary: Preview a version
+      description: Any member. Returns the version's preview and restorable content.
+      operationId: getVersion
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Version detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version:
+                    $ref: '#/components/schemas/VersionDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/DocumentForbidden'
+        '404':
+          $ref: '#/components/responses/VersionNotFound'
+    delete:
+      tags: [Versions]
+      summary: Delete a version
+      description: The document owner can delete any version; an editor can delete only their own.
+      operationId: deleteVersion
+      security:
+        - accessCookie: []
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/VersionNotFound'
+
+  /docs/{docId}/versions/{versionId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      tags: [Versions]
+      summary: Restore a version
+      description: |
+        Editors and owners only. Returns the stored content and touches the
+        document `updatedAt` / `previewText`. The client applies `contentJSON`
+        inside the collaborative editor, so the restore reaches every peer as a
+        normal Yjs transaction. Restore is content replacement, not a rewind.
+      operationId: restoreVersion
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: Restored version and updated document summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [doc, version]
+                properties:
+                  doc:
+                    $ref: '#/components/schemas/DocumentSummary'
+                  version:
+                    $ref: '#/components/schemas/VersionDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientRole'
+        '404':
+          $ref: '#/components/responses/VersionNotFound'
+
 components:
   securitySchemes:
     accessCookie:
@@ -559,6 +712,13 @@ components:
       in: path
       required: true
       description: Pending invitation id
+      schema:
+        type: string
+    VersionId:
+      name: versionId
+      in: path
+      required: true
+      description: Named version id
       schema:
         type: string
 
@@ -810,6 +970,67 @@ components:
           items:
             $ref: '#/components/schemas/Invite'
 
+    VersionAuthor:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+
+    VersionSummary:
+      type: object
+      required: [id, name, createdAt, createdBy, previewText]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          maxLength: 120
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          $ref: '#/components/schemas/VersionAuthor'
+        previewText:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Plain-text snippet shown in the history list
+
+    VersionDetail:
+      allOf:
+        - $ref: '#/components/schemas/VersionSummary'
+        - type: object
+          required: [previewHtml, contentJSON]
+          properties:
+            previewHtml:
+              type: [string, 'null']
+              description: Sanitised rendered preview
+            contentJSON:
+              type: [object, 'null']
+              additionalProperties: true
+              description: Tiptap/ProseMirror JSON applied by the client on restore
+
+    CreateVersionInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        previewHtml:
+          type: string
+          maxLength: 500000
+        previewText:
+          type: string
+          maxLength: 2000
+        contentJSON:
+          type: object
+          additionalProperties: true
+          description: At least one of previewHtml / contentJSON is required.
+
     CreateDocumentInput:
       type: object
       properties:
@@ -1049,3 +1270,23 @@ components:
             error:
               message: The owner cannot be removed from the document.
               code: CANNOT_REMOVE_OWNER
+    VersionNotFound:
+      description: No such version on the document
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: Version not found.
+              code: VERSION_NOT_FOUND
+    VersionLimitReached:
+      description: The document already has the maximum number of versions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              message: This document already has the maximum of 200 versions. Delete one before saving another.
+              code: VERSION_LIMIT_REACHED

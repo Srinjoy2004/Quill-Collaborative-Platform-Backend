@@ -132,6 +132,13 @@ Every error has the same shape:
 | `POST` | `/docs/:id/members` | owner | Invite by email |
 | `PATCH` | `/docs/:id/members/:userId` | owner | Change a member role |
 | `DELETE` | `/docs/:id/members/:userId` | owner / self | Remove access |
+| `DELETE` | `/docs/:id/invites/:inviteId` | owner | Revoke a pending invite |
+| `POST` | `/docs/:id/invites/:inviteId/resend` | owner | Resend the invite email |
+| `GET` | `/docs/:id/versions` | member | List named versions |
+| `POST` | `/docs/:id/versions` | editor+ | Save the current content as a version |
+| `GET` | `/docs/:id/versions/:vid` | member | Version preview + content |
+| `POST` | `/docs/:id/versions/:vid/restore` | editor+ | Restore a version |
+| `DELETE` | `/docs/:id/versions/:vid` | owner / author | Delete a version |
 
 ---
 
@@ -511,7 +518,8 @@ so the list has a useful snippet without the server parsing Yjs state.
 
 ### `DELETE /docs/:id`
 
-Owner only. Deletes the document and its membership rows.
+Owner only. Deletes the document and its membership rows, pending invitations,
+version history and realtime state.
 
 **204** — empty body.
 
@@ -641,6 +649,126 @@ curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/members \
 
 # 5. Delete (owner only)
 curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/<id>
+```
+
+---
+
+## Versions
+
+Named snapshots of a document. Any member can list and preview them; editors
+and owners can save and restore. A version stores the rendered preview HTML,
+a short plain-text snippet and the Tiptap/ProseMirror JSON used for restore.
+
+**VersionSummary** (list rows)
+
+```json
+{
+  "id": "6661b2c3d4e5f60718293a44",
+  "name": "Before the rewrite",
+  "createdAt": "2026-12-12T09:00:00.000Z",
+  "createdBy": { "id": "665e1c2ab7d4e93f0c9a0001", "name": "Grace Hopper" },
+  "previewText": "The first ~600 characters of plain text…"
+}
+```
+
+**VersionDetail** adds `previewHtml` and `contentJSON`.
+
+### `GET /docs/:id/versions`
+
+Any member. Newest first, capped at 200 rows. Returns summaries without content.
+
+**200**
+
+```json
+{ "versions": [ { "...VersionSummary...": true } ] }
+```
+
+**403** `DOCUMENT_FORBIDDEN` · **404** `DOCUMENT_NOT_FOUND`
+
+---
+
+### `POST /docs/:id/versions`
+
+Editors and owners. Captures the current editor state.
+
+**Request**
+
+```json
+{
+  "name": "Before the rewrite",
+  "previewHtml": "<p>Snapshot body</p>",
+  "previewText": "Snapshot body",
+  "contentJSON": { "type": "doc", "content": [] }
+}
+```
+
+| Field | Rules |
+| --- | --- |
+| `name` | required, 1–120 characters, trimmed |
+| `previewHtml` | optional, max 500 000 characters |
+| `previewText` | optional, max 2000 characters |
+| `contentJSON` | optional ProseMirror JSON; at least one of `previewHtml` / `contentJSON` is required |
+
+**201** → `{ "version": VersionSummary }`
+
+**403** `INSUFFICIENT_ROLE` · **409** `VERSION_LIMIT_REACHED` (200 versions) ·
+**422** `VALIDATION_ERROR`
+
+---
+
+### `GET /docs/:id/versions/:vid`
+
+Any member. Returns **VersionDetail**, including `contentJSON` used by restore.
+
+**200** → `{ "version": VersionDetail }`
+
+**404** `VERSION_NOT_FOUND` (unknown, malformed or from another document)
+
+---
+
+### `POST /docs/:id/versions/:vid/restore`
+
+Editors and owners. Validates access, returns the stored content and touches the
+document `updatedAt` / `previewText`. The client applies `contentJSON` inside the
+collaborative editor, which is a normal Yjs transaction, so every connected peer
+converges and the change is persisted like any edit.
+
+> Restore is **content replacement**, not a CRDT rewind: the current content is
+> discarded. The confirmation dialog warns about this.
+
+**200**
+
+```json
+{
+  "doc": { "...DocumentSummary...": true },
+  "version": { "...VersionDetail...": true }
+}
+```
+
+**403** `INSUFFICIENT_ROLE` · **404** `VERSION_NOT_FOUND`
+
+---
+
+### `DELETE /docs/:id/versions/:vid`
+
+The document owner can delete any version; an editor can delete only versions
+they created.
+
+**204** — empty body.
+
+**403** `INSUFFICIENT_ROLE` · **404** `VERSION_NOT_FOUND`
+
+```bash
+# Save a version
+curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/versions \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Before the rewrite","previewText":"Snapshot body"}'
+
+# List / preview / restore / delete
+curl -s -b cookies.txt http://localhost:4000/api/docs/<id>/versions
+curl -s -b cookies.txt http://localhost:4000/api/docs/<id>/versions/<vid>
+curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/versions/<vid>/restore
+curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/<id>/versions/<vid>
 ```
 
 ---
