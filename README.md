@@ -21,7 +21,7 @@ No build step: the app runs straight from `src/` with `node` / `node --watch`.
 | **Invitations** — pending email invites, SMTP delivery with console fallback, resend | ✅ implemented |
 | **Realtime** — WebSocket upgrade auth, Yjs sync, awareness, read-only gate | ✅ implemented |
 | **Persistence** — update log, snapshots, eviction, shutdown flush | ✅ implemented |
-| Versions / export | ⏳ next |
+| **Versions / export** - named versions, preview, restore, HTML/TXT/Markdown/PDF/Word download | ✅ implemented |
 
 ### What the auth layer does
 
@@ -396,33 +396,48 @@ Editors and owners only.
 
 `201` → `{ "version": VersionSummary }`.
 
-Store `contentJSON` (ProseMirror JSON) and `previewHtml` as-is, plus the
-authoritative Yjs binary state (`Y.encodeStateAsUpdate`) and its update `seq`.
-If the live doc is not in memory, load it first. Cap the payload (e.g. 2 MB).
+At least one of `previewHtml` / `contentJSON` is required. Versions are capped at
+200 per document. The list shape omits content; the detail shape includes
+`previewHtml` and `contentJSON`.
 
 #### `GET /api/docs/:id/versions/:versionId`
 
 Any member. `200` → `{ "version": { ...VersionSummary, "previewHtml": "...", "contentJSON": {...} } }`.
 
+#### `POST /api/docs/:id/versions/:versionId/restore`
+
+Editors and owners. Validates access, touches the document `updatedAt` /
+`previewText`, and returns `{ doc, version }`. The client applies `contentJSON`
+inside the collaborative editor, so the restore is a normal Yjs transaction and
+reaches every peer. It is content replacement, not a CRDT rewind.
+
 #### `DELETE /api/docs/:id/versions/:versionId`
 
-Editors/owners (or the author). `204`.
+The owner can delete any version; an editor can delete only their own. `204`.
 
 ### Export
 
-#### `GET /api/docs/:id/export?format=html|txt|markdown`
+#### `GET /api/docs/:id/export?format=html|txt|md|pdf|docx`
 
-Any member. Responds with a file download:
+Any member. `markdown` is accepted as an alias for `md`, and `word` / `doc` for
+`docx`.
+
+Responds with a file download:
 
 ```
-Content-Type: text/html | text/plain | text/markdown
+Content-Type: text/html | text/plain | text/markdown | application/pdf |
+              application/vnd.openxmlformats-officedocument.wordprocessingml.document
 Content-Disposition: attachment; filename="product-spec.html"
+Cache-Control: no-store
 ```
 
-Walk the `Y.XmlFragment` named `default` (Tiptap/ProseMirror serialization) and
-emit HTML, strip tags for text, or convert simple blocks for Markdown. If that
-is too much for the first pass, return `previewText` for `txt` and a minimal
-HTML wrapper for `html`.
+The current `Y.XmlFragment` named `default` is converted with `y-prosemirror`
+into ProseMirror JSON, then serialized by small HTML / Markdown / plain-text
+writers, PDFKit (PDF), or `docx` (Word). When the document is open the live Y.Doc
+is used (including edits from the last flush window); otherwise it is loaded from
+snapshot + update log and scheduled for eviction again. HTML is a complete styled
+page; Markdown, text, PDF, and Word include the document title as a heading or
+title paragraph.
 
 ---
 

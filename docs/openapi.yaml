@@ -356,6 +356,62 @@ paths:
         '404':
           $ref: '#/components/responses/DocumentNotFound'
 
+  /docs/{docId}/export:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+      - name: format
+        in: query
+        required: true
+        description: Output format (`markdown` is an alias for `md`; `word` / `doc` for `docx`).
+        schema:
+          type: string
+          enum: [html, txt, md, markdown, pdf, docx, word, doc]
+    get:
+      tags: [Documents]
+      summary: Export the document
+      description: |
+        Any member, including viewers. Returns a downloadable file built from the
+        live Y.Doc when the document is open, otherwise from the newest snapshot
+        plus the update log. The title is included as the HTML page title and as
+        a heading or title paragraph in Markdown, text, PDF, and Word output.
+      operationId: exportDocument
+      security:
+        - accessCookie: []
+      responses:
+        '200':
+          description: File download
+          headers:
+            Content-Disposition:
+              description: Attachment filename, e.g. `product-spec.md`
+              schema:
+                type: string
+          content:
+            text/html:
+              schema:
+                type: string
+            text/plain:
+              schema:
+                type: string
+            text/markdown:
+              schema:
+                type: string
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/DocumentForbidden'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
   /docs/{docId}/members:
     parameters:
       - $ref: '#/components/parameters/DocId'

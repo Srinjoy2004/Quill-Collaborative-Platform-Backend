@@ -12,6 +12,7 @@ const {
 } = require('../validators/docs.schemas')
 const { asyncHandler } = require('../utils/asyncHandler')
 const docsService = require('../services/docs.service')
+const exportService = require('../services/export.service')
 
 const docsRouter = Router()
 
@@ -34,6 +35,26 @@ docsRouter.post(
   asyncHandler(async (req, res) => {
     const doc = await docsService.createDocument(req.auth.user.id, req.body)
     res.status(201).json({ doc })
+  }),
+)
+
+/** GET /api/docs/:docId/export?format=html|txt|md|pdf|docx → file download — any member */
+docsRouter.get(
+  '/:docId/export',
+  asyncHandler(async (req, res) => {
+    const file = await exportService.exportDocument(
+      req.auth.user.id,
+      req.params.docId,
+      req.query.format,
+    )
+
+    res.setHeader('Content-Type', file.contentType)
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    )
+    res.setHeader('Cache-Control', 'no-store')
+    res.status(200).send(file.content)
   }),
 )
 

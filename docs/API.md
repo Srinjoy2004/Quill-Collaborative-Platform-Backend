@@ -139,6 +139,7 @@ Every error has the same shape:
 | `GET` | `/docs/:id/versions/:vid` | member | Version preview + content |
 | `POST` | `/docs/:id/versions/:vid/restore` | editor+ | Restore a version |
 | `DELETE` | `/docs/:id/versions/:vid` | owner / author | Delete a version |
+| `GET` | `/docs/:id/export?format=` | member | Download HTML / TXT / Markdown / PDF / Word |
 
 ---
 
@@ -370,6 +371,7 @@ with access. Roles are ranked `viewer < commenter < editor < owner`.
 | Action | viewer | commenter | editor | owner |
 | --- | --- | --- | --- | --- |
 | List / open / read members | ✅ | ✅ | ✅ | ✅ |
+| Export to HTML / TXT / Markdown / PDF / Word | ✅ | ✅ | ✅ | ✅ |
 | Rename, update preview text | — | — | ✅ | ✅ |
 | Invite, change roles, remove others | — | — | — | ✅ |
 | Leave the document | ✅ | ✅ | ✅ | — |
@@ -769,6 +771,50 @@ curl -s -b cookies.txt http://localhost:4000/api/docs/<id>/versions
 curl -s -b cookies.txt http://localhost:4000/api/docs/<id>/versions/<vid>
 curl -s -b cookies.txt -X POST http://localhost:4000/api/docs/<id>/versions/<vid>/restore
 curl -i -b cookies.txt -X DELETE http://localhost:4000/api/docs/<id>/versions/<vid>
+```
+
+---
+
+## Export
+
+### `GET /docs/:id/export?format=html|txt|md|pdf|docx`
+
+Any member, including viewers. Returns the document as a downloadable file.
+The extension is taken from the document title.
+
+| `format` | Content-Type | File |
+| --- | --- | --- |
+| `html` | `text/html; charset=utf-8` | Complete styled HTML page |
+| `txt` | `text/plain; charset=utf-8` | Plain text with list markers |
+| `md` | `text/markdown; charset=utf-8` | Markdown (`markdown` is also accepted) |
+| `pdf` | `application/pdf` | A4 PDF generated with PDFKit |
+| `docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` | Word document generated with `docx` (`word` / `doc` are also accepted) |
+
+The response sets `Content-Disposition: attachment; filename="<slug>.<ext>"` and
+`Cache-Control: no-store`.
+
+The export reads the **live** Y.Doc when the document is open, so updates from
+the last debounce window are included. If the document is not open it is loaded
+from the newest snapshot plus the update log, then scheduled for eviction again.
+
+Supported content is the StarterKit set: headings, paragraphs, bullet/ordered
+lists, blockquotes, code blocks, horizontal rules, hard breaks, and
+bold/italic/strike/code marks. PDF and Word keep the same structure with styled
+headings, list indentation, monospace code blocks, and quote / rule treatments.
+The document title is included as the HTML page title and as a heading or title
+paragraph in Markdown, text, PDF, and Word output.
+
+**200** — file body.
+
+**403** `DOCUMENT_FORBIDDEN` · **404** `DOCUMENT_NOT_FOUND` ·
+**422** `VALIDATION_ERROR` (unknown format)
+
+```bash
+curl -b cookies.txt -OJ "http://localhost:4000/api/docs/<id>/export?format=html"
+curl -b cookies.txt -OJ "http://localhost:4000/api/docs/<id>/export?format=txt"
+curl -b cookies.txt -OJ "http://localhost:4000/api/docs/<id>/export?format=md"
+curl -b cookies.txt -OJ "http://localhost:4000/api/docs/<id>/export?format=pdf"
+curl -b cookies.txt -OJ "http://localhost:4000/api/docs/<id>/export?format=docx"
 ```
 
 ---
